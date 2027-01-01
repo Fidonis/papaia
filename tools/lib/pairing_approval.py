@@ -334,7 +334,13 @@ def _store(config_dir: Path, register: rs.Register, pairings: list[rs.Pairing],
     if place is None:
         with _place(config_dir, create=True) as opened:
             return _store(config_dir, register, pairings, opened)
-    path = rs.pairings_path(config_dir)
+    return _replace_file(rs.pairings_path(config_dir), doc, place)
+
+
+def _replace_file(path: Path, doc: dict, place: _Place) -> None:
+    """Write `doc` as `path` in `security/` atomically (0600, written next to it; as root
+    handed to the owner of the configuration directory before it replaces the old one).
+    The caller holds the lock."""
     tmp = f".{path.name}.{os.getpid()}.tmp"
     folder = place.security
     if place.owner is None:

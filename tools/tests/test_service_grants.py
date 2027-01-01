@@ -1,0 +1,875 @@
+"""Service grants (lib/service_grants.py, ADR 0060): the operator confirms that a service
+account reaches an audience another module serves for services.
+
+Two cases run through one mechanism: the service account of an installed add-on asks for an
+audience of the core (`papaia-connect`), and a module's registered service account reaches
+the audience of an installed add-on that its own manifest cannot name. Nothing is granted
+without a confirmation: the tests pin the plan, the allow list and the override as they were
+before grants existed.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import shutil
+from pathlib import Path
+
+import pytest
+import yaml
+
+from lib import addon_azp, cli_addon, me_connect, service_grants
+from lib import name_layers as nl
+from lib import pairing_approval as pa
+from lib import realm_sync as rs
+from tests.realm_fake import FakeRealm
+from tests.test_addon_names import (  # noqa: F401
+    REAL_REPO,
+    _acme,
+    _args,
+    _confirmed_upgrade,
+    _hash,
+    _records,
+    world,
+)
+from tests.test_service_accounts import _account, _flow, _keys
+from tests.test_service_accounts import _run as _sync
+
+REGISTER = rs.load_register()
+DIGEST = "sha256:" + "0" * 64
+CONNECT = "papaia-connect"
+
+
+def _registered(*names: tuple[str, str, str]) -> rs.Register:
+    """The platform register with the confirmed names of installed add-ons: (name, kind,
+    module)."""
+    rows = [
+        nl.InstalledName(name, kind, module, module, "addon", "path", "1.0.0", DIGEST, DIGEST)
+        for name, kind, module in names
+    ]
+    return REGISTER.with_installation(nl.InstallationRegister(tuple(rows)))
+
+
+ACME = (
+    ("mcp-acme", "audience", "acme"),
+    ("svc-acme-sync", "service-account", "acme"),
+)
+OPERATIONS = [
+    {"name": "get", "effect": "read"},
+    {"name": "put", "effect": "write"},
+]
+
+
+def _acme_module(audiences=("mcp-acme",), *, identity=("service",), effects=("read",)):
+    entry = {
+        "id": "acme.mcp",
+        "kind": "mcp",
+        "audience": "mcp-acme",
+        "identity": list(identity),
+        "operations": OPERATIONS,
+        "service_accounts": [
+            _account(id="svc-acme-sync", roles=[], audiences=list(audiences),
+                     effects=list(effects))
+        ],
+    }
+    return rs.Module("acme", [entry], {})
+
+
+def _connect_module(identity=("person", "service")):
+    entry = {
+        "id": "connect",
+        "kind": "rest",
+        "audience": CONNECT,
+        "identity": list(identity),
+        "operations": [{"name": "list_services", "effect": "read"}],
+    }
+    return rs.Module(CONNECT, [entry], {})
+
+
+def _grants(register, *rows) -> list[rs.ServiceGrant]:
+    """(account, audience, effects, state[, persons]) as a service-grants.yaml holds them."""
+    doc = {
+        "format": rs.SERVICE_GRANTS_FORMAT,
+        "grants": [
+            {"account": a, "audience": u, "effects": list(e), "state": s,
+             **(extra[0] if extra else {})}
+            for a, u, e, s, *extra in rows
+        ],
+    }
+    return rs.parse_service_grants(doc, register)
+
+
+def _plan(register, modules, grants=()):
+    return rs.build_plan(register, modules, [], service_grants=list(grants))
+
+
+def _scopes(plan: rs.Plan, client: str) -> set[str]:
+    return set(plan.clients[client].optional_scopes)
+
+
+SCOPE_CONNECT = rs.exchange_scope(CONNECT)
+SCOPE_ACME = _registered(*ACME).exchange_scope("mcp-acme")
+
+
+# ── the plan: an add-on's account asks for an audience of the core ──────────
+
+
+def test_without_a_grant_an_add_on_account_reaches_no_foreign_audience():
+    register = _registered(*ACME)
+    plan = _plan(register, [_acme_module(("mcp-acme", CONNECT)), _connect_module()])
+    assert _scopes(plan, "svc-acme-sync") == {SCOPE_ACME}
+    assert plan.service_grants == {}
+    assert any("audience 'papaia-connect' is not assigned" in n for n in plan.notes)
+
+
+def test_the_plan_is_the_same_with_no_grants_and_with_an_empty_list():
+    register = _registered(*ACME)
+    modules = [_acme_module(("mcp-acme", CONNECT)), _connect_module()]
+    before = rs.build_plan(register, modules, [])
+    after = _plan(register, modules, [])
+    assert after.notes == before.notes
+    assert {k: v.optional_scopes for k, v in after.clients.items()} == {
+        k: v.optional_scopes for k, v in before.clients.items()
+    }
+    assert after.exchange_scopes == before.exchange_scopes
+
+
+def test_a_confirmed_grant_lets_the_audience_through_and_lists_the_account():
+    register = _registered(*ACME)
+    grants = _grants(register, ("svc-acme-sync", CONNECT, "r", "confirmed"))
+    plan = _plan(register, [_acme_module(("mcp-acme", CONNECT)), _connect_module()], grants)
+    assert SCOPE_CONNECT in _scopes(plan, "svc-acme-sync")
+    assert plan.exchange_scopes[SCOPE_CONNECT] == CONNECT
+    assert plan.service_grants == {CONNECT: {"svc-acme-sync": ("r",)}}
+    assert addon_azp.released(plan, [], CONNECT) == {"svc-acme-sync": ["read"]}
+
+
+def test_a_grant_waiting_for_approval_assigns_nothing():
+    register = _registered(*ACME)
+    grants = _grants(register, ("svc-acme-sync", CONNECT, "r", "pending"))
+    plan = _plan(register, [_acme_module(("mcp-acme", CONNECT)), _connect_module()], grants)
+    assert SCOPE_CONNECT not in _scopes(plan, "svc-acme-sync")
+    assert plan.service_grants == {}
+    assert addon_azp.released(plan, [], CONNECT) == {}
+    assert any("waiting for approval" in n for n in plan.notes)
+
+
+def test_a_grant_covers_only_the_audience_it_names():
+    register = _registered(*ACME)
+    grants = _grants(register, ("svc-acme-sync", CONNECT, "r", "confirmed"))
+    modules = [_acme_module(("mcp-acme", CONNECT, "mcp-paperless")), _connect_module()]
+    plan = _plan(register, modules, grants)
+    assert "aud-mcp-paperless" not in _scopes(plan, "svc-acme-sync")
+
+
+def test_a_request_the_add_on_dropped_takes_the_grant_with_it():
+    register = _registered(*ACME)
+    grants = _grants(register, ("svc-acme-sync", CONNECT, "r", "confirmed"))
+    plan = _plan(register, [_acme_module(("mcp-acme",)), _connect_module()], grants)
+    assert SCOPE_CONNECT not in _scopes(plan, "svc-acme-sync")
+    assert plan.service_grants == {}
+    assert any("no longer asks" in n for n in plan.notes)
+
+
+# ── the plan: a module's account reaches the audience of an add-on ──────────
+
+
+def _events_grant(register, effects="r", state="confirmed"):
+    return _grants(register, ("svc-flow-events", "mcp-acme", effects, state))
+
+
+def _flow_module():
+    return _flow(_account(audiences=[]))
+
+
+def test_a_module_account_reaches_an_add_on_audience_it_does_not_name():
+    register = _registered(*ACME)
+    modules = [_flow_module(), _acme_module(())]
+    assert _scopes(_plan(register, modules), "svc-flow-events") == set()
+    plan = _plan(register, modules, _events_grant(register))
+    assert _scopes(plan, "svc-flow-events") == {SCOPE_ACME}
+    assert addon_azp.released(plan, [], "mcp-acme") == {"svc-flow-events": ["read"]}
+
+
+def test_a_grant_is_inactive_until_the_add_on_is_installed():
+    register = _registered(*ACME)
+    plan = _plan(register, [_flow_module()], _events_grant(register))
+    assert _scopes(plan, "svc-flow-events") == set()
+    assert any("inactive until the audience is installed" in n for n in plan.notes)
+
+
+def test_a_grant_is_inactive_until_the_account_is_installed():
+    register = _registered(*ACME)
+    plan = _plan(register, [_acme_module()], _events_grant(register))
+    assert plan.service_grants == {}
+    assert any("inactive until the account is installed" in n for n in plan.notes)
+
+
+def test_revoking_takes_the_scope_from_the_client_on_the_next_sync(tmp_path):
+    register = _registered(*ACME)
+    modules = [_flow_module(), _acme_module()]
+    realm, keys = FakeRealm(), _keys(tmp_path)
+    assert _scopes(_plan(register, modules), "svc-flow-events") == set()
+    _sync(realm, _plan(register, modules, _events_grant(register)), keys)
+    assert realm.scope_names("svc-flow-events", "optional") == {SCOPE_ACME}
+    _sync(realm, _plan(register, modules), keys)
+    assert realm.scope_names("svc-flow-events", "optional") == set()
+
+
+# ── what a grant may name ───────────────────────────────────────────────────
+
+
+def test_an_audience_of_persons_only_is_not_assigned():
+    register = _registered(*ACME)
+    grants = _grants(register, ("svc-flow-events", "mcp-acme", "r", "confirmed"))
+    modules = [_flow_module(), _acme_module((), identity=("person",))]
+    plan = _plan(register, modules, grants)
+    assert _scopes(plan, "svc-flow-events") == set()
+    assert any("offers no service identity" in n for n in plan.notes)
+
+
+def test_effects_the_audience_does_not_declare_are_not_assigned():
+    register = _registered(*ACME)
+    persons = {"requested_by": "host:anna", "confirmed_by": "host:bert"}
+    grants = _grants(register, ("svc-flow-events", "mcp-acme", "rd", "confirmed", persons))
+    plan = _plan(register, [_flow_module(), _acme_module(())], grants)
+    assert plan.service_grants == {}
+    assert any("not all declared by the exposing entry" in n for n in plan.notes)
+
+
+def test_the_file_refuses_an_audience_that_exchanges_tokens():
+    register = _registered(*ACME)
+    with pytest.raises(rs.RealmSyncError, match="exchanges tokens"):
+        _grants(register, ("svc-acme-sync", "papaia-data", "r", "confirmed"))
+
+
+@pytest.mark.parametrize(
+    ("audience", "message"),
+    [
+        ("mcp-qdrant", "own path"),
+        ("papaia-people", "addon members allow"),
+        ("papaia-audit", "own path"),
+        ("mcp-knowledge-map", "persons only"),
+    ],
+)
+def test_the_file_refuses_an_audience_with_a_path_of_its_own(audience, message):
+    with pytest.raises(rs.RealmSyncError, match=message):
+        _grants(REGISTER, ("svc-flow-events", audience, "r", "confirmed"))
+
+
+def test_the_file_refuses_an_unknown_account_or_audience():
+    register = _registered(*ACME)
+    # An account that is not registered keeps an inactive row; a name that is none is refused.
+    assert _grants(register, ("svc-nobody-here", "mcp-acme", "r", "confirmed"))[0].confirmed
+    with pytest.raises(rs.RealmSyncError, match="not a name of a service account"):
+        _grants(register, ("Not A Name", "mcp-acme", "r", "confirmed"))
+    with pytest.raises(rs.RealmSyncError, match="audience"):
+        _grants(register, ("svc-acme-sync", "papaia-nothing", "r", "confirmed"))
+    # The name of an add-on's audience stays recorded while the add-on is gone (dormant).
+    assert _grants(register, ("svc-acme-sync", "mcp-gone", "r", "confirmed"))[0].confirmed
+
+
+def test_a_confirmed_write_grant_names_who_asked_and_who_confirmed():
+    register = _registered(*ACME)
+    with pytest.raises(rs.RealmSyncError, match="who asked and who confirmed"):
+        _grants(register, ("svc-acme-sync", "mcp-acme", "w", "confirmed"))
+    _grants(register, ("svc-acme-sync", "mcp-acme", "w", "confirmed",
+                       {"requested_by": "host:anna", "confirmed_by": "host:bert"}))
+
+
+def test_a_write_grant_its_requester_confirmed_alone_waits_while_four_eyes_is_on(
+    tmp_path, monkeypatch
+):
+    register = _registered(*ACME)
+    alone = {"requested_by": "host:anna", "confirmed_by": "host:anna"}
+    grants = _grants(register, ("svc-acme-sync", "mcp-acme", "w", "confirmed", alone))
+    monkeypatch.setattr(rs, "self_approval_allowed", lambda _dir: False)
+    counted, notes = rs.counted_service_grants(tmp_path, register, recorded=grants)
+    assert not counted[0].confirmed and "waits for a second person" in notes[0]
+    monkeypatch.setattr(rs, "self_approval_allowed", lambda _dir: True)
+    counted, notes = rs.counted_service_grants(tmp_path, register, recorded=grants)
+    assert counted[0].confirmed and notes == []
+
+
+# ── the state and its commands ──────────────────────────────────────────────
+
+
+def _host(tmp_path: Path, *manifests: dict) -> tuple[Path, Path]:
+    """A configuration directory with the registry on and the add-ons of `manifests`."""
+    from tests.test_addon_azp import _install
+
+    config_dir, _ = _install(tmp_path, *manifests)
+    (config_dir / ".env").write_text("AUTH_PROVIDER=internal_keycloak\nCOMPOSE_PROFILES=connect\n")
+    return config_dir, REAL_REPO
+
+
+PAPERLESS = "mcp-paperless"
+SERVED = {
+    "name": "paperless",
+    "exposes": [{
+        "id": "paperless.mcp", "kind": "mcp", "audience": PAPERLESS,
+        "identity": ["person", "service"], "operations": OPERATIONS,
+    }],
+}
+
+
+@pytest.fixture
+def host(tmp_path, monkeypatch):
+    monkeypatch.setattr(pa, "refresh_catalog", lambda *_a: None)
+    config_dir, repo_root = _host(tmp_path, SERVED)
+    register = rs.reading_register(config_dir)
+    return {"config": config_dir, "repo": repo_root, "register": register,
+            "offers": service_grants.offers(config_dir, repo_root, register)}
+
+
+def _audit(config_dir: Path) -> list[dict]:
+    path = rs.audit_path(config_dir)
+    return [json.loads(line) for line in path.read_text().splitlines()] if path.exists() else []
+
+
+def _decide(host, account, audience, effects, person="host:anna"):
+    return service_grants.decide(
+        host["config"], host["register"], host["offers"], account, audience, effects,
+        person=person,
+    )
+
+
+def test_the_registry_offers_services_and_an_add_on_audience_its_declared_effects(host):
+    offered = host["offers"]
+    assert offered[CONNECT].module == CONNECT and "service" in offered[CONNECT].identity
+    assert offered[CONNECT].effects == frozenset({"r", "w", "d"})
+    assert offered[PAPERLESS].effects == frozenset({"r", "w"})
+
+
+def test_a_read_grant_is_confirmed_and_audited(host):
+    assert _decide(host, "svc-flow-events", PAPERLESS, ("r",)) == "confirmed"
+    path = rs.service_grants_path(host["config"])
+    assert oct(path.stat().st_mode & 0o777) == "0o600"
+    doc = yaml.safe_load(path.read_text())
+    assert doc["format"] == rs.SERVICE_GRANTS_FORMAT
+    assert doc["grants"] == [{
+        "account": "svc-flow-events", "audience": PAPERLESS, "effects": ["r"],
+        "state": "confirmed", "confirmed_by": "host:anna",
+    }]
+    rows = [r for r in _audit(host["config"]) if r.get("event") == "exchange_right_changed"]
+    assert len(rows) == 1 and rows[0]["result"] == "allowed"
+    assert "svc-flow-events/mcp-paperless" in json.dumps(rows[0])
+
+
+def test_a_write_grant_waits_for_a_second_person_while_four_eyes_is_on(host, monkeypatch):
+    monkeypatch.setattr(rs, "self_approval_allowed", lambda _dir: False)
+    assert _decide(host, "svc-flow-events", PAPERLESS, ("r", "w")) == "waiting"
+    counted, _ = rs.counted_service_grants(host["config"], host["register"])
+    assert not counted[0].confirmed
+    with pytest.raises(service_grants.GrantError, match="second person"):
+        _decide(host, "svc-flow-events", PAPERLESS, None)
+    assert _audit(host["config"])[-1]["result"] == "denied"
+    assert _decide(host, "svc-flow-events", PAPERLESS, None, person="host:bert") == "confirmed"
+    counted, _ = rs.counted_service_grants(host["config"], host["register"])
+    assert counted[0].confirmed and counted[0].requested_by == "host:anna"
+    assert counted[0].confirmed_by == "host:bert"
+
+
+def test_a_write_grant_is_confirmed_by_its_requester_while_four_eyes_is_off(host, monkeypatch):
+    monkeypatch.setattr(rs, "self_approval_allowed", lambda _dir: True)
+    assert _decide(host, "svc-flow-events", PAPERLESS, ("w",)) == "confirmed"
+    rows = [r for r in _audit(host["config"]) if r.get("event") == "exchange_right_changed"]
+    assert "selbstfreigabe" in json.dumps(rows[-1])
+
+
+def test_a_grant_can_be_narrowed_but_not_widened(host):
+    _decide(host, "svc-flow-events", PAPERLESS, ("r", "w"))
+    _decide(host, "svc-flow-events", PAPERLESS, ("r",))
+    with pytest.raises(service_grants.GrantError, match="revoke it first"):
+        _decide(host, "svc-flow-events", PAPERLESS, ("r", "w"))
+
+
+@pytest.mark.parametrize(
+    ("account", "audience", "effects", "message"),
+    [
+        ("svc-flow-events", "papaia-data", ("r",), "exchanges tokens"),
+        ("svc-flow-events", "mcp-wiki", ("r",), "no installed module serves"),
+        ("svc-flow-events", PAPERLESS, ("d",), "does not declare the effect d"),
+        ("svc-nobody-here", PAPERLESS, ("r",), "not a registered service account"),
+        ("svc-flow-events", "mcp-nothing", ("r",), "not a registered audience"),
+        ("svc-flow-events", "papaia-people", ("r",), "addon members allow"),
+    ],
+)
+def test_a_grant_the_rules_refuse_is_not_recorded_and_the_refusal_is_audited(
+    host, account, audience, effects, message
+):
+    with pytest.raises(service_grants.GrantError, match=message):
+        _decide(host, account, audience, effects)
+    assert not rs.service_grants_path(host["config"]).exists()
+
+
+def test_an_audience_of_persons_only_is_refused(tmp_path, monkeypatch):
+    monkeypatch.setattr(pa, "refresh_catalog", lambda *_a: None)
+    manifest = {
+        "name": "paperless",
+        "exposes": [{"id": "paperless.mcp", "kind": "mcp", "audience": PAPERLESS,
+                     "identity": ["person"], "operations": OPERATIONS}],
+    }
+    config_dir, repo_root = _host(tmp_path, manifest)
+    register = rs.reading_register(config_dir)
+    offered = service_grants.offers(config_dir, repo_root, register)
+    with pytest.raises(service_grants.GrantError, match="admits persons only"):
+        service_grants.decide(config_dir, register, offered, "svc-flow-events", PAPERLESS,
+                              ("r",), person="host:anna")
+
+
+def test_revoking_removes_the_grant_and_is_audited(host):
+    _decide(host, "svc-flow-events", PAPERLESS, ("r",))
+    service_grants.revoke(host["config"], host["register"], "svc-flow-events", PAPERLESS,
+                          person="host:anna")
+    rows = yaml.safe_load(rs.service_grants_path(host["config"]).read_text())["grants"]
+    assert [r["state"] for r in rows] == ["revoked"]
+    counted, notes = rs.counted_service_grants(host["config"], host["register"])
+    assert counted == [] and notes == []
+    assert "revoke" in json.dumps(_audit(host["config"])[-1])
+    with pytest.raises(service_grants.GrantError, match="is revoked"):
+        service_grants.revoke(host["config"], host["register"], "svc-flow-events", PAPERLESS,
+                              person="host:anna")
+    # Only an explicit approval grants it again.
+    assert _decide(host, "svc-flow-events", PAPERLESS, ("r",)) == "confirmed"
+    counted, _ = rs.counted_service_grants(host["config"], host["register"])
+    assert [(g.account, g.audience) for g in counted] == [("svc-flow-events", PAPERLESS)]
+
+
+def test_forget_removes_the_grants_of_an_uninstalled_add_on(host):
+    _decide(host, "svc-flow-events", PAPERLESS, ("r",))
+    assert service_grants.forget(host["config"], {"svc-acme-sync"}, {"mcp-other"}) == []
+    assert len(service_grants.forget(host["config"], set(), {PAPERLESS})) == 1
+    assert yaml.safe_load(rs.service_grants_path(host["config"]).read_text())["grants"] == []
+
+
+# ── the command: the operator confirms what is shown ────────────────────────
+
+
+def _command(host, **fields) -> argparse.Namespace:
+    base = {"config_dir": str(host["config"]), "repo_root": str(host["repo"]),
+            "account": "svc-flow-events", "audience": PAPERLESS, "effects": "r",
+            "accept_grant": None, "json": False}
+    return argparse.Namespace(**{**base, **fields})
+
+
+def test_the_command_stops_with_4_until_its_hash_is_confirmed(host, capsys):
+    assert service_grants.cmd_approve(_command(host)) == 4
+    err = capsys.readouterr().err
+    digest = next(w for w in err.split() if w.startswith("sha256:"))
+    assert f"--accept-grant={digest}" in err
+    assert not rs.service_grants_path(host["config"]).exists()
+    assert service_grants.cmd_approve(_command(host, accept_grant="sha256:" + "f" * 64)) == 4
+    assert not rs.service_grants_path(host["config"]).exists()
+    assert service_grants.cmd_approve(_command(host, accept_grant=digest)) == 0
+    assert rs.service_grants_path(host["config"]).exists()
+    assert service_grants.cmd_list(_command(host, json=True)) == 0
+    assert json.loads(capsys.readouterr().out.splitlines()[-1])["grants"][0]["state"] == (
+        "confirmed"
+    )
+
+
+def test_the_hash_covers_the_effects_and_what_serves_the_audience(host):
+    offer = host["offers"][PAPERLESS]
+    read = rs.ServiceGrant("svc-flow-events", PAPERLESS, ("r",), False)
+    write = rs.ServiceGrant("svc-flow-events", PAPERLESS, ("w",), False)
+    assert service_grants.statement_hash(read, offer) != service_grants.statement_hash(write, offer)
+    other = service_grants.Offer(PAPERLESS, "other", offer.identity, offer.effects)
+    assert service_grants.statement_hash(read, offer) != service_grants.statement_hash(read, other)
+
+
+def test_the_command_refuses_what_cannot_be_granted_before_any_question(host, capsys):
+    assert service_grants.cmd_approve(_command(host, audience="papaia-data")) == 2
+    assert "exchanges tokens" in capsys.readouterr().err
+
+
+# ── the registry's list of service clients ──────────────────────────────────
+
+
+def test_the_registry_override_is_unchanged_without_a_grant():
+    root = {"COMPOSE_PROFILES": "connect"}
+    assert me_connect.override(root, {}, rag_registered=False) == me_connect.override(
+        root, {}, rag_registered=False, granted=[]
+    )
+    assert "CONNECT_SERVICE_CLIENTS" not in me_connect.override(root, {}, rag_registered=False)[
+        "services"]["connect"]["environment"]
+
+
+def _planned(monkeypatch, plan, register):
+    """The installation as `plan` and `register` describe it, for the registry's override."""
+    from lib import envtree
+
+    monkeypatch.setattr(envtree, "load_config_dir_tree", lambda *_a, **_k: {})
+    monkeypatch.setattr(rs, "installation_plan", lambda *_a, **_k: (plan, []))
+    monkeypatch.setattr(rs, "reading_register", lambda _dir: register)
+
+
+def test_the_registry_override_lists_the_service_clients_of_a_grant():
+    doc = me_connect.override({"COMPOSE_PROFILES": "connect"}, {"CONNECT_SERVICE_CLIENTS": "a=b"},
+                              rag_registered=False, granted=["svc-flow-events=flow"])
+    assert doc["services"]["connect"]["environment"]["CONNECT_SERVICE_CLIENTS"] == (
+        "a=b,svc-flow-events=flow"
+    )
+
+
+# ── one source of truth: a grant is either active everywhere or nowhere ─────
+
+PERSONS = {"requested_by": "host:anna", "confirmed_by": "host:bert"}
+
+
+def _outputs(monkeypatch, tmp_path, effects: str, state: str = "confirmed"):
+    """The four outputs of a grant of `effects` on the registry to the add-on's account:
+    (scope on the client, allow-list entry, catalog callers, registry service clients)."""
+    from lib import catalog
+
+    register = _registered(*ACME)
+    modules = [_acme_module(("mcp-acme", CONNECT)), _connect_module()]
+    extra = (PERSONS,) if set(effects) & set("wd") else ()
+    grants = _grants(register, ("svc-acme-sync", CONNECT, effects, state, *extra))
+    plan = _plan(register, modules, grants)
+    _planned(monkeypatch, plan, register)
+    return (
+        SCOPE_CONNECT in _scopes(plan, "svc-acme-sync"),
+        addon_azp.released(plan, [], CONNECT),
+        catalog.approved_callers(tmp_path, tmp_path),
+        me_connect.granted_clients(tmp_path, tmp_path),
+    )
+
+
+def test_a_grant_the_declarations_allow_gives_all_four_outputs(monkeypatch, tmp_path):
+    scope, allowed, callers, registry = _outputs(monkeypatch, tmp_path, "r")
+    assert scope is True
+    assert allowed == {"svc-acme-sync": ["read"]}
+    assert callers == {CONNECT: ["svc-acme-sync"]}
+    assert registry == ["svc-acme-sync=acme"]
+
+
+@pytest.mark.parametrize(
+    ("effects", "state"),
+    [
+        ("rw", "confirmed"),  # the entry declares read only
+        ("r", "pending"),
+        ("r", "revoked"),
+    ],
+)
+def test_a_grant_that_is_not_active_gives_none_of_the_four_outputs(
+    monkeypatch, tmp_path, effects, state
+):
+    from lib import catalog
+
+    register = _registered(*ACME)
+    modules = [_acme_module(("mcp-acme", CONNECT)), _connect_module()]
+    extra = (PERSONS,) if set(effects) & set("wd") else ()
+    grants = _grants(register, ("svc-acme-sync", CONNECT, effects, state, *extra))
+    if state == "revoked":
+        grants, _ = rs.counted_service_grants(tmp_path, register, recorded=grants)
+    plan = _plan(register, modules, grants)
+    _planned(monkeypatch, plan, register)
+    assert SCOPE_CONNECT not in _scopes(plan, "svc-acme-sync")
+    assert addon_azp.released(plan, [], CONNECT) == {}
+    assert catalog.approved_callers(tmp_path, tmp_path) == {}
+    assert me_connect.granted_clients(tmp_path, tmp_path) == []
+
+
+def test_the_registry_service_is_the_module_that_owns_the_account(monkeypatch, tmp_path):
+    """The registry accepts an account only for the service of its own module: an add-on's
+    name for an installed account, the owner without `papaia-` for a platform account."""
+    register = _registered(*ACME)
+    modules = [_flow_module(), _acme_module(("mcp-acme", CONNECT)), _connect_module()]
+    grants = _grants(
+        register,
+        ("svc-acme-sync", CONNECT, "r", "confirmed"),
+        ("svc-flow-events", CONNECT, "r", "confirmed"),
+    )
+    _planned(monkeypatch, _plan(register, modules, grants), register)
+    assert me_connect.granted_clients(tmp_path, tmp_path) == [
+        "svc-acme-sync=acme",
+        "svc-flow-events=flow",
+    ]
+    assert me_connect.granted_clients(tmp_path, None) == []
+
+
+# ── the install: a request is shown, confirmed with the names and recorded ──
+
+
+@pytest.fixture
+def asking(world, monkeypatch):  # noqa: F811
+    """`world` whose add-on `acme` asks for the registry's audience."""
+    monkeypatch.setattr(pa, "refresh_catalog", lambda *_a: None)
+    connect = world["repo"] / "src" / "infra" / "connect"
+    connect.mkdir(parents=True, exist_ok=True)
+    shutil.copy(REAL_REPO / "src" / "infra" / "connect" / "exposes.yaml", connect)
+    env = world["config"] / ".env"
+    lines = [ln for ln in env.read_text().splitlines() if not ln.startswith("COMPOSE_PROFILES=")]
+    env.write_text("\n".join([*lines, "COMPOSE_PROFILES=connect", ""]))
+    return world
+
+
+def _ask(where: dict, audience: str) -> None:
+    manifest_path = where["acme"] / "papaia-app.yaml"
+    manifest = yaml.safe_load(manifest_path.read_text())
+    account = manifest["exposes"][0]["service_accounts"][0]
+    account["audiences"] = [*account["audiences"], audience]
+    manifest_path.write_text(yaml.safe_dump(manifest))
+
+
+def test_a_foreign_audience_nobody_offers_is_refused_at_install(world, capsys):  # noqa: F811
+    _ask(world, "mcp-paperless")
+    assert cli_addon.cmd_addon_install(_args(world)) == 2
+    err = capsys.readouterr().err
+    assert "audience 'mcp-paperless' is not assigned" in err
+    assert "own namespace" in err
+
+
+def test_a_foreign_audience_is_refused_at_install_unless_it_offers_services(
+    asking, capsys, monkeypatch
+):
+    _ask(asking, CONNECT)
+    # A registry whose entry admits persons only offers nothing to grant.
+    path = asking["repo"] / "src" / "infra" / "connect" / "exposes.yaml"
+    path.write_text(path.read_text().replace("identity: [person, service]", "identity: [person]"))
+    assert cli_addon.cmd_addon_install(_args(asking)) == 2
+    assert "audience 'papaia-connect' is not assigned" in capsys.readouterr().err
+
+
+def test_a_request_is_shown_with_the_names_and_recorded_once_they_are_confirmed(asking, capsys):
+    _ask(asking, CONNECT)
+    assert cli_addon.cmd_addon_install(_args(asking)) == 4
+    err = capsys.readouterr().err
+    assert "service grants asked for" in err and "svc-acme-sync -> papaia-connect (r)" in err
+    assert not rs.service_grants_path(asking["config"]).exists()
+
+    assert cli_addon.cmd_addon_install(_args(asking, accept_names=_hash(asking, capsys))) == 0
+    doc = yaml.safe_load(rs.service_grants_path(asking["config"]).read_text())
+    assert [(g["account"], g["audience"], g["effects"], g["state"]) for g in doc["grants"]] == [
+        ("svc-acme-sync", CONNECT, ["r"], "confirmed")
+    ]
+    register = rs.layered_register(asking["config"])
+    grants, _ = rs.counted_service_grants(asking["config"], register)
+    assert [(g.account, g.audience) for g in grants] == [("svc-acme-sync", CONNECT)]
+    assert _records(asking).provenance["acme"].confirmation.startswith("sha256:")
+
+
+def test_a_grant_the_operator_revoked_is_not_recorded_again_by_the_same_names(asking, capsys):
+    _ask(asking, CONNECT)
+    assert cli_addon.cmd_addon_install(_args(asking, accept_names=_hash(asking, capsys))) == 0
+    register = rs.reading_register(asking["config"])
+    service_grants.revoke(asking["config"], register, "svc-acme-sync", CONNECT,
+                          person="host:anna")
+    assert cli_addon.cmd_addon_install(_args(asking)) == 0
+    assert _grants_recorded(asking) == [("svc-acme-sync", CONNECT, False)]
+
+
+def test_an_add_on_without_a_request_records_no_grant(world, capsys):  # noqa: F811
+    assert cli_addon.cmd_addon_install(_args(world, accept_names=_hash(world, capsys))) == 0
+    assert not rs.service_grants_path(world["config"]).exists()
+
+
+def test_the_summary_of_the_names_lists_the_requests(asking, capsys):
+    _ask(asking, CONNECT)
+    capsys.readouterr()
+    assert cli_addon.cmd_addon_install(_args(asking, dry_run=True, json=True)) == 0
+    names = json.loads(capsys.readouterr().out)["names"]
+    assert names["service_grants"] == [
+        {"account": "svc-acme-sync", "audience": CONNECT, "effects": "r",
+         "served_by": CONNECT, "declared": "rwd"}
+    ]
+
+
+def test_the_catalog_names_the_account_a_grant_assigns(monkeypatch):
+    from lib import catalog, envtree
+
+    register = _registered(*ACME)
+    modules = [_acme_module(("mcp-acme", CONNECT)), _connect_module()]
+    grants = _grants(register, ("svc-acme-sync", CONNECT, "r", "confirmed"))
+    monkeypatch.setattr(envtree, "load_config_dir_tree", lambda *_a, **_k: {})
+    for given, expected in (([], {}), (grants, {CONNECT: ["svc-acme-sync"]})):
+        plan = _plan(register, modules, given)
+        monkeypatch.setattr(rs, "installation_plan", lambda *_a, _plan=plan, **_k: (_plan, []))
+        assert catalog.approved_callers(Path("config"), Path("repo")) == expected
+
+
+# ── upgrade, rollback and uninstall of the add-on that asked ────────────────
+
+
+def _grants_recorded(where: dict) -> list[tuple[str, str, bool]]:
+    path = rs.service_grants_path(where["config"])
+    if not path.exists():
+        return []
+    doc = yaml.safe_load(path.read_text())
+    return [(g["account"], g["audience"], g["state"] == "confirmed") for g in doc["grants"]]
+
+
+def _states(where: dict) -> list[tuple[str, str, str]]:
+    path = rs.service_grants_path(where["config"])
+    doc = yaml.safe_load(path.read_text()) if path.exists() else {"grants": []}
+    return [(g["account"], g["audience"], g["state"]) for g in doc["grants"]]
+
+
+def _rename_account(folder: Path, old: str, new: str) -> None:
+    path = folder / "papaia-app.yaml"
+    path.write_text(path.read_text().replace(old, new))
+
+
+def _revoke(where: dict) -> None:
+    service_grants.revoke(where["config"], rs.reading_register(where["config"]),
+                          "svc-acme-sync", CONNECT, person="host:anna")
+
+
+def test_an_upgrade_that_asks_is_recorded_once_its_names_are_confirmed(asking, capsys):
+    assert cli_addon.cmd_addon_install(_args(asking, accept_names=_hash(asking, capsys))) == 0
+    assert _grants_recorded(asking) == []
+    asking["v2"] = _acme(asking["tmp"] / "v2" / "acme", "1.1.0")
+    _ask({"acme": asking["v2"]}, CONNECT)
+    _confirmed_upgrade(asking, capsys)
+    assert _grants_recorded(asking) == [("svc-acme-sync", CONNECT, True)]
+
+
+def test_a_rollback_to_a_version_that_asks_is_recorded_once_it_is_confirmed(asking, capsys):
+    _ask(asking, CONNECT)
+    assert cli_addon.cmd_addon_install(_args(asking, accept_names=_hash(asking, capsys))) == 0
+    asking["v2"] = _acme(asking["tmp"] / "v2" / "acme", "1.1.0")
+    _rename_account(asking["v2"], "svc-acme-sync", "svc-acme-other")
+    _confirmed_upgrade(asking, capsys)
+    assert _states(asking) == []  # the new version has no such account: the grant went
+    capsys.readouterr()
+    assert cli_addon.cmd_addon_rollback_plan(_args(asking)) == 4
+    accepted = capsys.readouterr().err.split("--accept-names=")[1].split()[0]
+    assert cli_addon.cmd_addon_rollback_apply(_args(asking, accept_names=accepted)) == 0
+    assert _grants_recorded(asking) == [("svc-acme-sync", CONNECT, True)]
+
+
+def test_uninstalling_the_add_on_removes_its_grants(asking, capsys):
+    _ask(asking, CONNECT)
+    assert cli_addon.cmd_addon_install(_args(asking, accept_names=_hash(asking, capsys))) == 0
+    assert _grants_recorded(asking) == [("svc-acme-sync", CONNECT, True)]
+    assert cli_addon.cmd_addon_uninstall(_args(asking, purge_data=False)) == 0
+    assert _grants_recorded(asking) == []
+    rows = [json.loads(line) for line in rs.audit_path(asking["config"]).read_text().splitlines()]
+    assert any("svc-acme-sync/papaia-connect" in json.dumps(r) and "revoke" in json.dumps(r)
+               for r in rows)
+
+
+# ── an account that is gone leaves an inactive row, never a stopped command ─
+
+
+def test_a_grant_of_an_account_that_is_gone_is_inactive_and_can_be_revoked(host):
+    path = rs.service_grants_path(host["config"])
+    path.parent.mkdir(mode=0o700, exist_ok=True)
+    path.write_text(yaml.safe_dump({"format": rs.SERVICE_GRANTS_FORMAT, "grants": [
+        {"account": "svc-gone-away", "audience": CONNECT, "effects": ["r"],
+         "state": "confirmed", "confirmed_by": "host:anna"},
+    ]}))
+    path.chmod(0o600)
+    grants, _ = rs.counted_service_grants(host["config"], host["register"])
+    assert [g.account for g in grants] == ["svc-gone-away"]
+    plan = _plan(host["register"], [_connect_module()], grants)
+    assert plan.service_grants == {}
+    assert any("inactive until the account is installed" in n for n in plan.notes)
+    service_grants.revoke(host["config"], host["register"], "svc-gone-away", CONNECT,
+                          person="host:anna")
+    assert _states_of(host["config"]) == [("svc-gone-away", CONNECT, "revoked")]
+    assert service_grants.forget(host["config"], {"svc-gone-away"}, set())
+
+
+def _states_of(config_dir: Path) -> list[tuple[str, str, str]]:
+    doc = yaml.safe_load(rs.service_grants_path(config_dir).read_text())
+    return [(g["account"], g["audience"], g["state"]) for g in doc["grants"]]
+
+
+def test_an_upgrade_without_the_account_leaves_no_stuck_grant(asking, capsys):
+    _ask(asking, CONNECT)
+    assert cli_addon.cmd_addon_install(_args(asking, accept_names=_hash(asking, capsys))) == 0
+    asking["v2"] = _acme(asking["tmp"] / "v2" / "acme", "1.1.0")
+    _rename_account(asking["v2"], "svc-acme-sync", "svc-acme-other")
+    _confirmed_upgrade(asking, capsys)
+    # The realm sync's view of the grants and the operator's commands work as before.
+    register = rs.layered_register(asking["config"])
+    assert rs.counted_service_grants(asking["config"], register) == ([], [])
+    assert _states(asking) == []
+
+
+def test_an_account_gone_from_the_register_does_not_stop_sync_revoke_or_uninstall(
+    asking, capsys
+):
+    _ask(asking, CONNECT)
+    assert cli_addon.cmd_addon_install(_args(asking, accept_names=_hash(asking, capsys))) == 0
+    path = rs.service_grants_path(asking["config"])
+    doc = yaml.safe_load(path.read_text())
+    doc["grants"].append({"account": "svc-renamed-away", "audience": CONNECT, "effects": ["r"],
+                          "state": "confirmed", "confirmed_by": "host:anna"})
+    path.write_text(yaml.safe_dump(doc))
+    register = rs.layered_register(asking["config"])
+    grants, _ = rs.counted_service_grants(asking["config"], register)
+    assert {g.account for g in grants} == {"svc-acme-sync", "svc-renamed-away"}
+    service_grants.revoke(asking["config"], register, "svc-renamed-away", CONNECT,
+                          person="host:anna")
+    assert cli_addon.cmd_addon_uninstall(_args(asking, purge_data=False)) == 0
+    assert [s for s in _states(asking) if s[0] == "svc-acme-sync"] == []
+
+
+# ── an upgrade with wider effects, a revoked grant, the control plane ───────
+
+
+def _ask_effects(where: dict, effects: list[str]) -> None:
+    path = where["acme"] / "papaia-app.yaml"
+    manifest = yaml.safe_load(path.read_text())
+    manifest["exposes"][0]["service_accounts"][0]["effects"] = effects
+    path.write_text(yaml.safe_dump(manifest))
+
+
+def test_an_upgrade_that_asks_for_more_leaves_the_old_names_and_asks_again(asking, capsys):
+    _ask(asking, CONNECT)
+    assert cli_addon.cmd_addon_install(_args(asking, accept_names=_hash(asking, capsys))) == 0
+    before = _records(asking).provenance["acme"].content
+    asking["v2"] = _acme(asking["tmp"] / "v2" / "acme", "1.1.0")
+    _ask({"acme": asking["v2"]}, CONNECT)
+    _ask_effects({"acme": asking["v2"]}, ["read", "write"])
+    capsys.readouterr()
+    assert cli_addon.cmd_addon_upgrade_plan(_args(asking, path=str(asking["v2"]), json=True)) == 0
+    accepted = json.loads(capsys.readouterr().out)["names"]["hash"]
+    apply = {"path": str(asking["v2"]), "accept_names": accepted}
+    assert cli_addon.cmd_addon_upgrade_apply(_args(asking, **apply)) == 2
+    assert "revoke the grant first" in capsys.readouterr().err
+    # The names of the new version are not recorded; the grant stays as it was.
+    assert _records(asking).provenance["acme"].content == before
+    assert _states(asking) == [("svc-acme-sync", CONNECT, "confirmed")]
+    # Once the grant is revoked, the same command goes through and the grant stays revoked
+    # until it is approved with the wider effects.
+    _revoke(asking)
+    assert cli_addon.cmd_addon_upgrade_apply(_args(asking, **apply)) == 0
+    assert _states(asking) == [("svc-acme-sync", CONNECT, "revoked")]
+
+
+def test_a_revoked_grant_is_not_brought_back_by_a_new_version(asking, capsys):
+    _ask(asking, CONNECT)
+    assert cli_addon.cmd_addon_install(_args(asking, accept_names=_hash(asking, capsys))) == 0
+    _revoke(asking)
+    asking["v2"] = _acme(asking["tmp"] / "v2" / "acme", "1.1.0")
+    _ask({"acme": asking["v2"]}, CONNECT)
+    capsys.readouterr()
+    _confirmed_upgrade(asking, capsys)
+    assert "was revoked and is not granted again" in capsys.readouterr().out
+    assert _states(asking) == [("svc-acme-sync", CONNECT, "revoked")]
+    register = rs.reading_register(asking["config"])
+    offered = service_grants.offers(asking["config"], asking["repo"], register)
+    assert service_grants.decide(asking["config"], register, offered, "svc-acme-sync", CONNECT,
+                                 None, person="host:anna") == "confirmed"
+    assert _states(asking) == [("svc-acme-sync", CONNECT, "confirmed")]
+
+
+def test_the_control_plane_is_never_granted(host):
+    with pytest.raises(rs.RealmSyncError, match="control plane"):
+        _grants(host["register"], ("svc-flow-events", "papaia-manager-api", "w", "confirmed",
+                                   PERSONS))
+    with pytest.raises(service_grants.GrantError, match="control plane"):
+        _decide(host, "svc-flow-events", "papaia-manager-api", ("w",))
+
+
+def test_the_names_show_what_serves_the_audience_and_what_it_declares(asking, capsys):
+    _ask(asking, CONNECT)
+    assert cli_addon.cmd_addon_install(_args(asking)) == 4
+    err = capsys.readouterr().err
+    assert "svc-acme-sync -> papaia-connect (r); papaia-connect is served by papaia-connect" in err
+    assert "which declares rwd" in err
+    assert "does not cover" not in err and "The confirmation covers the account's" in err

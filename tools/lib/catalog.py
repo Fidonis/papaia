@@ -1119,7 +1119,7 @@ def approved_callers(
         + rag_manager_access.platform_pairings(tree)
     )
     found: dict[str, list[str]] = {}
-    for audience in sorted({p.audience for p in counted if p.confirmed}):
+    for audience in sorted({p.audience for p in counted if p.confirmed} | set(plan.service_grants)):
         clients = sorted(addon_azp.released(plan, counted, audience))
         if clients:
             found[audience] = clients
