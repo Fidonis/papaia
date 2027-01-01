@@ -19,7 +19,7 @@ from pathlib import Path
 import pytest
 import yaml
 
-from lib import doctor, module_actions, startgate
+from lib import doctor, knowledge_journal, module_actions, person_core, startgate
 from lib import erasure_verify as ev
 
 FIXTURES = Path(__file__).parent / "fixtures"
@@ -270,6 +270,55 @@ def test_the_workplace_is_named_as_not_checked(install, profiles, noted):
     result = install.finish(_keycloak(install, {}))
     assert result["exit_code"] == 0
     assert ("the workplace is not checked" in ev.render(result)) is noted
+
+
+def _knowledge_journal(install: Install, profiles: str) -> None:
+    with open(install.config / ".env", "a", encoding="utf-8") as env:
+        env.write(f"COMPOSE_PROFILES={profiles}\n")
+    line = {"id": str(uuid.uuid4()), "module": "knowledge-base", "seq": 1,
+            "kind": "erase_subject", "object_ref": "person_request:r",
+            "subject_ref": _ref(install.key, ANNA), "at": _at(AFTER),
+            "reason": "person_erase"}  # fmt: skip
+    (install.target / "knowledge-base.jsonl").write_text(json.dumps(line) + "\n",
+                                                        encoding="utf-8")
+
+
+@pytest.mark.parametrize("back", [0, 2])
+def test_the_search_server_is_asked_once_its_journal_has_entries(install, monkeypatch, back):
+    _knowledge_journal(install, "keycloak,rag")
+    monkeypatch.setattr(knowledge_journal, "left_behind", lambda config, repo, run: back)
+    install.plan()
+
+    result = install.finish(_keycloak(install, {}))
+
+    assert result["search_server"] == {"state": "checked", "persons_back": back}
+    assert (result["findings"], result["exit_code"]) == (back, 1 if back else 0)
+    assert ("recover-snapshot" in ev.render(result)) is bool(back)
+
+
+def test_a_search_server_that_cannot_be_asked_is_not_a_clean_check(install, monkeypatch):
+    _knowledge_journal(install, "keycloak,rag")
+
+    def unreachable(config, repo, run):
+        raise person_core.CoreError("not_running")
+
+    monkeypatch.setattr(knowledge_journal, "left_behind", unreachable)
+    install.plan()
+
+    result = install.finish(_keycloak(install, {}))
+
+    assert result["exit_code"] == 2
+    assert "the search server could not be checked: not_running" in ev.render(result)
+
+
+def test_without_the_profile_rag_the_search_server_is_named_as_not_checked(install):
+    _knowledge_journal(install, "keycloak")
+    install.plan()
+
+    result = install.finish(_keycloak(install, {}))
+
+    assert result["exit_code"] == 0 and "search_server" not in result
+    assert "the search server is not checked" in ev.render(result)
 
 
 def test_an_account_erased_after_the_restore_point_that_came_back_is_one_finding(install):

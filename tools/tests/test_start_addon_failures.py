@@ -77,6 +77,7 @@ docker() {
 py_cli() {
     # Read as lists of network names: nothing else on stdout.
     case "$1" in
+        core-journal-blocked-services) echo "${CORE_BLOCKED:-}"; return 0 ;;
         addon-networks) printf '%s\\n' ${ADDON_NETS:-}; return 0 ;;
         override-external-nets)
             case "$2" in *docker-compose.papaia-flow.override.yml) echo papaia-flow-net ;; esac
@@ -113,7 +114,7 @@ def _start(tmp_path: Path, args: str = "", **env_vars: str) -> subprocess.Comple
            if k not in ("ADDONS", "FAIL_UP", "FAIL_PREPARE", "FAIL_ROLES", "COMPOSE_PROFILES",
                         "ADDON_NETS", "NETS", "FAIL_UP_ONCE", "FAIL_PREPARE_ONCE",
                         "KEYS_CHANGED", "UP_CREATES", "FAIL_CORE_UP_AGAIN",
-                        "CORE_KEYS_CHANGED")}
+                        "CORE_KEYS_CHANGED", "CORE_BLOCKED")}
     env.update(env_vars)
     assert BASH is not None
     return subprocess.run([BASH, "-c", harness], capture_output=True, text=True, timeout=30,
@@ -326,6 +327,17 @@ def test_a_core_service_with_a_new_key_is_recreated_from_the_bundle_copied_again
     assert copies[0] < ups[0] < copies[1] < ups[1]
     assert "--force-recreate" in calls[ups[1]]
     assert calls[ups[1]].endswith("qdrant-mcp qdrant-ingest")
+
+
+@needs_bash
+def test_a_new_key_does_not_recreate_a_core_service_that_waits_for_its_journal(tmp_path):
+    # Also a start without the profile of that module leaves it to the next one with it.
+    result = _start(tmp_path, CORE_KEYS_CHANGED="qdrant-mcp qdrant-ingest",
+                    CORE_BLOCKED="qdrant-mcp qdrant-mcp-tls")
+
+    assert result.returncode == 0, result.stderr
+    ups = [line for line in result.stdout.splitlines() if line.startswith("docker-up-args")]
+    assert ups[1].endswith("qdrant-ingest") and "qdrant-mcp" not in ups[1]
 
 
 # ── a distributed installation ────────────────────────────────────────────
