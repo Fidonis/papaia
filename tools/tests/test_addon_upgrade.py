@@ -491,6 +491,37 @@ def test_a_directory_with_another_name_is_fine_once_the_project_is_recorded(worl
     assert _plan(world["config"], world["repo"], other) == 0
 
 
+def _v2_asks(world, names: list[str], services: list[str] | None = None) -> None:
+    manifest = world["v2"] / "papaia-app.yaml"
+    doc = yaml.safe_load(manifest.read_text(encoding="utf-8"))
+    doc["pki"] = {"services": [
+        {"name": "paperless", "uid": 1, "server": {"dns": names}},
+    ]}
+    manifest.write_text(yaml.safe_dump(doc), encoding="utf-8")
+    compose = {"services": {n: {} for n in services or ["paperless"]}}
+    compose["services"]["paperless-gate"] = {"network_mode": "service:paperless"}
+    (world["v2"] / "docker-compose.yml").write_text(yaml.safe_dump(compose), encoding="utf-8")
+
+
+def test_an_upgrade_refuses_a_request_the_install_would_refuse(world, capsys):
+    """The block of the new version is judged as at the install, before anything changes:
+    a name of the core is no name of the add-on."""
+    _v2_asks(world, ["paperless", "keycloak"])
+    before = _snapshot(world["config"])
+
+    assert _plan(world["config"], world["repo"], world["v2"], force=True) == 2
+    err = capsys.readouterr().err
+    assert "not a name of add-on 'paperless'" in err and "keycloak" in err
+    assert _apply(world["config"], world["repo"], world["v2"], force=True) == 2
+    assert "not a name of add-on 'paperless'" in capsys.readouterr().err
+    assert _snapshot(world["config"]) == before
+
+
+def test_an_upgrade_accepts_a_request_for_its_own_services(world):
+    _v2_asks(world, ["paperless", "worker"], ["paperless", "worker"])
+    assert _plan(world["config"], world["repo"], world["v2"], force=True) == 0
+
+
 def test_a_manifest_of_another_add_on_is_refused(world, capsys):
     manifest = world["v2"] / "papaia-app.yaml"
     manifest.write_text(
