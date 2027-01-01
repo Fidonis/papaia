@@ -24,6 +24,7 @@ import pytest
 from lib import realm_sync as rs
 from lib import service_account_keys as sak
 from lib import service_accounts as sa
+from tests.test_realm_sync import REGISTER, _pairings, _studio
 from tests.test_realm_sync_live import PASSWORD, URL, _admin, _client
 from tests.test_service_accounts import _account, _flow, _me, _paperless, _plan, _qdrant
 
@@ -152,6 +153,67 @@ def test_a_token_carries_only_the_declared_audience_and_roles(realm):
     assert claims["aud"] == "papaia-prefs"
     assert set(claims["realm_access"]["roles"]) == {"prefs-read"}
     assert "resource_access" not in claims
+
+
+def _paired(*roles: str) -> rs.Plan:
+    """The declared accounts beside a pairing of Studio with their audience that names `roles`."""
+    return rs.build_plan(
+        REGISTER,
+        [
+            _flow(_account(), _account(id="svc-flow-notify", roles=["prefs-read"])),
+            _paperless(),
+            _me(),
+            _studio(),
+        ],
+        _pairings(
+            ("papaia-studio-gateway", "mcp-paperless", ["r"], "confirmed", {"roles": list(roles)})
+        ),
+    )
+
+
+def test_pairing_roles_take_the_audience_from_an_account_that_holds_none_of_them(realm):
+    """What `pairing approve` and `realm sync` warn of (Fidonis/papaia#1131): Keycloak leaves
+    a scope that maps roles out of the token of a user who holds none of them, with HTTP 200
+    and without an error. An account that holds one keeps the audience, and so does every
+    account once the pairing is revoked and the realm synced."""
+    _, keys = realm
+    scope = "aud-mcp-paperless"
+    try:
+        _admin("POST", "/papaia/roles", {"name": "acl-readers-live"})
+    except urllib.error.HTTPError as exc:
+        if exc.code != 409:
+            raise
+
+    def tokens() -> dict[str, dict]:
+        found = {}
+        for account in ("svc-flow-events", "svc-flow-notify"):
+            status, found[account] = _token(keys, account, scope=scope)
+            assert status == 200, found[account]
+        return found
+
+    try:
+        plan = _paired("acl-readers-live", "prefs-read")
+        _sync(realm, plan)
+        lost, kept = tokens().values()
+        assert "aud" not in lost and scope not in lost["scope"].split()
+        assert "roles" not in lost  # the scope's flat claim is gone with it
+        assert kept["aud"] == "mcp-paperless" and scope in kept["scope"].split()
+        assert set(kept["realm_access"]["roles"]) == {"prefs-read"}
+        (warning,) = rs.lost_audience_warnings(plan)
+        assert "svc-flow-events lose the audience" in warning
+
+        plan = _paired("acl-readers-live")
+        _sync(realm, plan)
+        assert all("aud" not in claims for claims in tokens().values())
+        (warning,) = rs.lost_audience_warnings(plan)
+        assert "svc-flow-events, svc-flow-notify lose the audience" in warning
+        assert _sync(realm, plan, apply=False) == []
+
+        # Without the roles, as after the revocation, the next sync gives it back.
+        _sync(realm, _paired())
+        assert all(claims["aud"] == "mcp-paperless" for claims in tokens().values())
+    finally:
+        _sync(realm)
 
 
 def test_a_client_secret_or_a_password_grant_is_refused(realm):

@@ -137,6 +137,11 @@ def test_an_addon_named_like_the_core_project_is_refused(repo_root, config_dir, 
     env.write_text(
         env.read_text(encoding="utf-8") + "\nCOMPOSE_PROJECT_NAME=acme\n", encoding="utf-8"
     )
+    # Installed before under its name alone, uninstalled with its data kept; a new add-on
+    # gets a project of its own here (test_addon_owner.py).
+    kept = config_dir / "addons" / "acme"
+    kept.mkdir(parents=True)
+    (kept / ".env").write_text("", encoding="utf-8")
     path = _bundle(tmp_path, "acme", "acme")
     capsys.readouterr()
     assert _install(config_dir, repo_root, "acme", path) == 2
