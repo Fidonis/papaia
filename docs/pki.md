@@ -169,9 +169,21 @@ refused because of a later one. The same name can still come in afterwards, for 
 an update of the core. Then the run that issues certificates leaves out that add-on alone: a
 warning names each of its requests (`<add-on>/<service>: not issued: ...`), nothing of it is
 issued or renewed, every other request goes on, and the core's own never gives way. What the
-PKI wrote for that add-on earlier stays on disk until it expires or the operator removes it
-(`papaia-ctl pki purge` takes every certificate of the installation); rename the service and
-run `papaia-ctl start` to issue again. Of an add-on's compose file only `docker-compose.yml` is
+PKI wrote for that add-on earlier is not left in use: its `tls` and `client` keys and
+certificates are renamed in their directory to `tls.key.held`, `tls.crt.held` and the like,
+which no service reads, with owner and mode as they were; the CA's files are never touched and
+a later run does the same again without effect. The inventory lists the request with the state
+`held` and the reason, `papaia-ctl pki status` names it as needing a look, and `doctor certs`
+shows the certificate set aside, with the days it is still valid, as a warning. A running service
+keeps the key it has already loaded until it restarts. As after a renewal, a service reads its
+files again when it watches `generation` or at its next start, and the run restarts nothing of an
+add-on (only a running `me-web` whose copy of a module CA changed); restart the service of the
+add-on to end its use at once. Once the name is free again, the next run issues fresh files and
+removes the `.held` ones; `papaia-ctl pki purge` takes every certificate of the installation.
+Under the `kritis` security profile a name the core itself holds stops the run with an error
+instead, as any other fault of an add-on's request does there; a name another add-on holds
+stays a warning. Under `PAPAIA_PKI_MODE=external` the operator's certificates are not moved.
+Of an add-on's compose file only `docker-compose.yml` is
 read: a service it brings in through `include` does not count as its own or as taken.
 
 ## What a service gets

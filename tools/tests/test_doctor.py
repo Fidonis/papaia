@@ -1923,6 +1923,17 @@ def test_an_expired_service_certificate_of_the_platform_pki_fails_the_check(stac
     assert "pki/core/papaia-lifecycle/client.crt expired 2 day(s) ago" in check.summary
 
 
+def test_a_certificate_set_aside_for_a_name_conflict_is_shown_as_a_warning(stack):
+    add_pki_certs(stack)
+    held = stack["config"] / "pki" / "studio" / "studio-db" / "tls.crt.held"
+    held.parent.mkdir(parents=True)
+    held.write_text("-----BEGIN CERTIFICATE-----\n", encoding="utf-8")
+    check = result(run_doctor(stack, cert_enddate=lambda path, run: NOW + timedelta(days=80)),
+                   "certs")
+    item = next(c for c in check.details["certificates"] if c["path"].endswith("tls.crt.held"))
+    assert item["status"] == WARN and "name conflict" in item["note"]
+
+
 def test_no_certificates_means_skip(stack):
     assert result(run_doctor(stack), "certs").status == SKIP
 
