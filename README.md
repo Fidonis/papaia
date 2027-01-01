@@ -988,7 +988,8 @@ tools/papaia-ctl upgrade [--version=X.Y.Z] [--dry-run [--json]] [--force] [-y] \
   [--insecure-images] [--external-proxy-checked] [--exclude-volume=NAME[,NAME]] \
   [--identity=FILE|-] [--no-rollback-key] [--stage=NAME[,NAME]] \
   [--addon-path=NAME=DIR ...] [--answers=FILE] [--accept-unlisted-images=ADDON ...] [--config-dir=PATH]
-tools/papaia-ctl upgrade --resume [--identity=FILE|-] [--stage=NAME[,NAME]] [-y]
+tools/papaia-ctl upgrade --resume [--identity=FILE|-] [--stage=NAME[,NAME]] [-y] \
+  [--accept-unlisted-images=ADDON ...]
 tools/papaia-ctl upgrade --verify-changes
 tools/papaia-ctl upgrade --release-lock [-y]
 tools/papaia-ctl upgrade --finalize [-y]
@@ -1008,7 +1009,12 @@ The run, in order:
    running `papaia-ctl` (root on an operator's clone, or the management panel) is still
    used when it and its `.git` belong to root or to the owner of `tools/`; when git
    cannot use a `.git` all the same, the refusal names git's own reason.
-2. Fetches the release tags and resolves the target version.
+2. Fetches the release tags and resolves the target version. The fetch never asks a
+   question: `git` prompts for nothing, and SSH runs in batch mode unless you set a command of
+   your own (`GIT_SSH_COMMAND`, `GIT_SSH` or `core.sshCommand`), which finds no terminal to
+   ask at either. It ends after 60 seconds. When it fails, a warning names what `git` said
+   and the upgrade goes on with the tags the checkout has; with `--version` and a tag that is
+   already there, that warning is all it takes.
 3. Checks all active add-ons against the target release — the same evaluation as
    `addon check --target-core=PATH`, run against a temporary worktree of the target
    tag. An incompatible add-on aborts the upgrade before anything is touched, and so
@@ -1157,17 +1163,25 @@ tools/papaia-ctl upgrade --version=1.16.1 --accept-unlisted-images=papaia-data -
 ```
 
 - The option names one active add-on, never the core, and is repeated for another one;
-  it does not go with `--insecure-images`, `--resume`, `--release-lock` or `--finalize`.
+  it does not go with `--insecure-images`, `--release-lock` or `--finalize`.
 - It accepts exactly the digests the add-on runs now whose repositories the target's bill
-  of materials does not list at all. An image of a repository the target lists (another
-  tag or digest, no valid signature) is refused as before, and the unlisted images of an
-  add-on the option does not name still stop the upgrade; the refusal names the add-ons
+  of materials does not list at all and, for an add-on the run moves with `--addon-path`,
+  those of the new version as well, so that `addon rollback` still passes the image check.
+  Stage 0 checks the images of such a new version with or without the option: one that
+  would be refused stops the upgrade before anything is changed, instead of in the stage of
+  the add-on. An image of a repository the target lists (another tag or digest, no valid
+  signature) is refused as before, and the unlisted images of an add-on the option does not
+  name still stop the upgrade; the refusal names the add-ons
   the option could accept. An add-on that joins the suite with the target is such a case:
   see [docs/deployment.md](docs/deployment.md#studio-flow-and-the-assistant-on-the-way-to-1160)
   for Studio, Flow and the assistant on the way to 1.16.0.
 - Stage 0 shows what is accepted as `addon install` does: origin, digests, the declared
-  operations with their effect and the networks the add-on asks for. `--dry-run` shows
-  the same and accepts nothing.
+  operations with their effect and the networks the add-on asks for, of an add-on the run
+  moves as its new version declares them. `--dry-run` shows the same and accepts nothing.
+- A run started by an earlier release checked only what ran then. When the stage of an add-on
+  refuses the new images, the message names the way on: `upgrade --resume
+  --accept-unlisted-images=ADDON` hands the option to that stage's `addon upgrade`, and
+  `addon rollback` keeps the version to go back to.
 - The acceptance is written to `$PAPAIA_CONFIG_DIR/trust/accepted-images.json`, in addition
   to what the add-on was accepted with before, with one `papaia.audit/1` row per add-on
   (`addon_images_accepted`, `"command": "upgrade"`, the target version and the run's
@@ -3720,7 +3734,9 @@ installation's edge CA; no step in Nginx Proxy Manager is needed
   a local issuer name (below `localhost`) points to the host (`extra_hosts: <name>:host-gateway`),
   and the variable each service reads its extra roots from names `certs/edge-trust.crt`, the
   platform CA and the edge CA in one file (public certificates only; the edge CA is created
-  at `setup`/`start` if there is none yet). The chat's sign-in needs no
+  at `setup`/`start` if there is none yet). When the issuer has a public name, the file also
+  holds the root certificates this host trusts, so the services keep reaching the identity
+  provider after you set a certificate of a public CA on its proxy host. The chat's sign-in needs no
   `--allow-direct-port-access` for it. The edge has to answer on the host's address that
   `host-gateway` stands for: with the default `HOST_IP=0.0.0.0` it does; with `HOST_IP=127.0.0.1`
   it does on Docker Desktop but **not on Docker Engine on Linux**, where a container reaches

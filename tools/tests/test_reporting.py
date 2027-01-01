@@ -270,7 +270,8 @@ def test_the_rag_hint_asks_for_an_embedding_model_agentgateway_can_serve(
 
     out = capsys.readouterr().out
     assert "1. Give agentgateway an embedding model" in out
-    assert "models.yaml" in out and "PAPAIA_DEFAULT_EMBED_MODEL" in out
+    assert f"{tmp_path / 'overlay/ai/model-gateway/models.yaml'}\n" in out
+    assert "PAPAIA_DEFAULT_EMBED_MODEL" in out
     assert "set RAG_EMBEDDINGS_MODEL=papaia-embed in" in out
     assert "LiteLLM" not in out
 
