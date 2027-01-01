@@ -120,6 +120,9 @@ files = [
   "test_edge_guard_docker.py",
   "test_idp_console_docker.py",
   "test_pki_docker.py",
+  # The key service of the connection registry and the pinned registry image against it
+  # (about 90 s on a laptop).
+  "test_connect_keys_docker.py",
   "test_isolated_network_docker.py",
   "test_audit_docker.py",
   "test_memory_gather_docker.py",
