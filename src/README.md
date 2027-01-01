@@ -21,6 +21,7 @@ src/
 ├── sync-config.sh          # deprecated low-level config-dir seeding (manual fallback)
 ├── infra/                  # core platform
 │   ├── keycloak/           # OIDC issuer (realm: papaia, imported on first start)
+│   ├── idp-bridge/         # keycloak:8443 with an external Keycloak (profile: idp-bridge)
 │   ├── nginx/              # Nginx Proxy Manager + oauth2-proxy sidecar for its admin UI
 │   ├── oauth2-proxy/       # forward-auth gateway for services without native OIDC
 │   └── smtp-relay/         # internal mail relay (optional, profile: smtp)
@@ -57,6 +58,7 @@ profile is active. The `include:` list is complete — modules are toggled throu
 | Profile | Contents |
 |---|---|
 | `keycloak` | Keycloak + its PostgreSQL |
+| `idp-bridge` | HAProxy that answers to `keycloak:8443` while the identity provider is an external Keycloak; follows from `OIDC_ISSUER`, never set by hand |
 | `nginx` | Nginx Proxy Manager + the oauth2-proxy sidecar guarding its admin UI |
 | `oauth2-proxy` | Standalone forward-auth gateway |
 | `librechat` | LibreChat + MongoDB, Meilisearch, pgvector, RAG API |

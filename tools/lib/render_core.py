@@ -55,6 +55,7 @@ from . import (
     gateway_address,
     halt,
     hosted_model,
+    idp_bridge,
     keycloak_role_sync,
     knowledge_map,
     local_ca,
@@ -429,6 +430,11 @@ def render(config_dir: Path, repo_root: Path) -> None:
         else:
             _render_file(target, repo_root, config_dir, active_addons)
 
+    # The bridge to an external Keycloak, whose configuration names the realm.
+    try:
+        idp_bridge.render(config_dir)
+    except (idp_bridge.IssuerError, OSError) as exc:
+        raise RenderError(f"idp-bridge: {exc}") from exc
     ensure_gateway_alias(config_dir, repo_root)
     model_usage.note_litellm(
         config_dir, common.cluster_profiles(common.parse_env_file(config_dir / ".env")))

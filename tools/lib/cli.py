@@ -79,6 +79,7 @@ from . import (
     gpu_detect,
     halt,
     host_restore,
+    idp_bridge,
     images,
     ingress,
     keycloak_admin_path,
@@ -696,6 +697,7 @@ def cmd_setup(args: argparse.Namespace) -> int:
         tree = resolve.resolve_work(tree)
         # Needs the workplace and the chat decided.
         tree = resolve.derive_web_search_profiles(tree)
+        tree = resolve.derive_idp_bridge_profile(tree)
         me_warnings = resolve.resolve_me_account(tree, setup_args)
         # Last: it follows the profiles, the relay and the address resolved above.
         tree = resolve.resolve_me_mail(tree, setup_args)
@@ -704,6 +706,14 @@ def cmd_setup(args: argparse.Namespace) -> int:
         return 3
     for warning in km_warnings + resolve.knowledge_map_problems(tree) + me_warnings:
         print(f"WARNING: {warning}", file=sys.stderr)
+
+    no_bridge = idp_bridge.problem(tree.get("", {}))
+    if no_bridge:
+        print(
+            f"NOTE: nothing answers to {idp_bridge.ORIGIN} in this installation, and an add-on"
+            f" that calls it (papaia Flow, papaia Studio) cannot be used: {no_bridge}.",
+            file=sys.stderr,
+        )
 
     if requested_topology is not None:
         # Checked against the resolved values before any of them is written, so a rejected
@@ -5439,7 +5449,8 @@ def cmd_doctor(args: argparse.Namespace) -> int:
         if only:
             # `doctor lifecycle`: the named checks only; the others do not run.
             doctor.parse_skip(only)
-            skip = [n for n in (*doctor.CHECK_NAMES, *doctor.DISTRIBUTED_CHECK_NAMES)
+            skip = [n for n in (*doctor.CHECK_NAMES, *doctor.DISTRIBUTED_CHECK_NAMES,
+                                *doctor.IDP_BRIDGE_CHECK_NAMES)
                     if n not in only or n in (skip or [])]
         if topology.is_distributed(config_dir):
             report = cluster.run_doctor(cluster.load(config_dir, repo_root), skip=skip)

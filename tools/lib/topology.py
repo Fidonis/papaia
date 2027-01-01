@@ -78,6 +78,7 @@ from . import (
     envtree,
     gateway_address,
     hosted_model,
+    idp_bridge,
     keycloak_role_sync,
     memory_profile,
     paperless_gate,
@@ -171,6 +172,14 @@ CATALOGUE: dict[str, ServiceSpec] = {
             public_url=("", "AUTH_HOST"),
             # Its key (keys/keycloak.key) travels as a mount of its own.
             certs=("keycloak.crt", "trust/ca-bundle.pem"),
+        ),
+        ServiceSpec(
+            "idp-bridge",
+            "Bridge to an external Keycloak",
+            ("idp-bridge",),
+            (),
+            start_group=0,
+            certs=("trust/ca-bundle.pem",),
         ),
         ServiceSpec(
             "litellm",
@@ -1398,6 +1407,9 @@ def attached_services(repo_root: Path, manifest: dict) -> list[str]:
 def _served(services: list[str], active: list[str]) -> list[str]:
     """`services` as an add-on reaches them: LiteLLM's name stands for agentgateway while
     that is the gateway of the installation (lib/gateway_address.py)."""
+    if idp_bridge.PROFILE in active:
+        # The bridge has Keycloak's name while the provider is an external Keycloak.
+        services = [idp_bridge.SERVICE if s == idp_bridge.NAME else s for s in services]
     if LITELLM_SERVICE in active or AGENTGATEWAY_SERVICE not in active:
         return services
     return list(dict.fromkeys(
@@ -1773,6 +1785,8 @@ def project_node(
     if not controller and any(s.name == replay_access.SERVICE for s in own):
         replay_access.write_node_files(staging, set(cluster_profiles))
     certs = ["local-ca.crt"] + [c for name in services for c in CATALOGUE[name].certs]
+    # What the add-ons of the node trust with an external Keycloak; there only then.
+    certs.append(idp_bridge.ADDON_CA.relative_to("certs").as_posix())
     for cert in certs:
         source = config_dir / "certs" / cert
         if source.is_file():

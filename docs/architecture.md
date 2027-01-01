@@ -95,6 +95,7 @@ Only what every instance needs as a generic platform stays in the Core:
 | Service group | Components |
 |---|---|
 | Identity | Keycloak (OIDC provider), oauth2-proxy (forward auth for services without native OIDC) |
+| Identity, external Keycloak | `idp-bridge` (profile `idp-bridge`, derived by `setup`): an HAProxy that answers to `keycloak:8443` and passes the paths of the one external realm on, so add-ons keep Keycloak's address; see [ADR 0060](adr/0060-answer-to-the-keycloak-address-with-an-external-keycloak.md) |
 | Ingress | Nginx Proxy Manager (NPM) |
 | AI-Runtime | LibreChat (chat UI), LiteLLM (LLM gateway), LocalAI (opt-in local inference) |
 | Management | papaia-manager (opt-in; dashboard, add-on lifecycle, host health and backup scheduling UI) |
@@ -305,7 +306,10 @@ events:                            # optional (addon_api 23): event deliveries b
 
 local_ca_env:                      # optional: env vars pointing at the local
   <service>: [SSL_CERT_FILE]       # Keycloak CA certificate — cleared via override
-                                   # when auth_provider=external_oidc
+                                   # when auth_provider=external_oidc; an add-on that
+                                   # attaches `keycloak` gets a CA file with the platform
+                                   # CA and the public roots instead while the provider
+                                   # is an external Keycloak (ADR 0060)
 
 integration:
   keycloak:
@@ -2226,6 +2230,7 @@ one. `start` renders the bundles, hands each node its release and bundle, and st
 gateways first and then the services in groups: Keycloak and the mail relay, LiteLLM, the
 application services, and the Nginx Proxy Manager last. `stop` runs backwards. The
 provisioning steps (`npm-provision`, `keycloak-role-sync`) run on the node of their service.
+With an external Keycloak the service `idp-bridge` takes Keycloak's place in the edge table.
 `status` merges every node's report and adds `node` per module and container, plus `nodes`.
 `doctor` checks the controller's own node and adds `nodes` (version skew, clock deviation,
 each node's own checks), `links` (a TLS handshake per link, certificate expiry) and

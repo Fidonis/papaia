@@ -31,6 +31,7 @@ system. Every other node is reached over SSH and holds only what its own service
 | `localai` | LocalAI and its model download | on a node with the GPU its image needs |
 | `voice` | the speech engines (STT, TTS, model init) | anywhere; a GPU TTS image on a node with that GPU |
 | `rag` | Qdrant, its MCP server, the ingester, Tika | on the controller |
+| `idp-bridge` | the bridge to an external Keycloak ([ADR 0060](adr/0060-answer-to-the-keycloak-address-with-an-external-keycloak.md)); only there with one | on the node of the add-ons that attach `keycloak`; the controller unless placed |
 | `smtp` | the mail relay | anywhere (best with `keycloak`) |
 | `manager` | papaia-manager | on the controller |
 
@@ -455,6 +456,11 @@ controller-only), so the add-on that uses them belongs on the controller, which 
 without `--node`. On another node the render leaves the server off the add-on's network and
 warns with the pairing; the link gateway carries no route for an add-on. Mein Bereich (`me`)
 runs on the controller as well and reaches the bridge there directly.
+
+With an external Keycloak, an add-on that attaches `keycloak` is joined by `idp-bridge`, which
+runs once in the installation. The add-on therefore goes to the node of the bridge, as it goes to
+Keycloak's node with the bundled one; place `idp-bridge` where these add-ons run. On the other
+nodes the link gateway carries `keycloak:8443` to the bridge.
 
 What an add-on brings for LibreChat travels in the bundle of the node that runs
 LibreChat, which need not be the add-on's node. `start` installs them there.

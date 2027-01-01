@@ -17,7 +17,7 @@ from urllib.parse import urlsplit
 
 import yaml
 
-from . import addon_core_env, addon_image_pins, common
+from . import addon_core_env, addon_image_pins, common, idp_bridge
 
 
 def install_notes(manifest: Mapping) -> list[str]:
@@ -182,7 +182,9 @@ def core_values(config_dir: Path, manifest: dict) -> dict[str, str]:
     """The core's values a prompt default reads (`default_from_core`): the root `.env`, and
     `<HOST_KEY>_HOST` of each of the add-on's own web interfaces, the address the core gives
     it (`<host key>.<domain>`, lib/ingress.py), where the root `.env` sets no value for it.
-    Without a proxy or a domain there is no such address."""
+    Without a proxy or a domain there is no such address. With an external Keycloak an
+    add-on that attaches `keycloak` gets the provider's endpoints at the bridge
+    (lib/idp_bridge.py) instead of the core's own."""
     from . import ingress  # ingress imports gen_override, which reaches back here
 
     root = common.parse_env_file(Path(config_dir) / ".env")
@@ -190,7 +192,11 @@ def core_values(config_dir: Path, manifest: dict) -> dict[str, str]:
         derived = ingress.addon_host_env(manifest, root)
     except ingress.IngressError:
         derived = {}
-    return {**root, **{k: v for k, v in derived.items() if not usable_value(root.get(k, ""))}}
+    return {
+        **root,
+        **{k: v for k, v in derived.items() if not usable_value(root.get(k, ""))},
+        **idp_bridge.addon_defaults(root, manifest),
+    }
 
 
 def usable_value(value: str) -> bool:

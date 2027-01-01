@@ -1,0 +1,74 @@
+# ═══════════════════════════════════════════════════════════════════════════
+# papAIa — idp-bridge · the address keycloak:8443 with an external Keycloak
+# by Fidonis GmbH · https://fidonis.de
+# ═══════════════════════════════════════════════════════════════════════════
+#
+# OPTIONAL — profile `idp-bridge`. `papaia-ctl setup` switches it on while
+# AUTH_PROVIDER=external_oidc and OIDC_ISSUER is the address of a Keycloak realm
+# (https://<host>/realms/<realm>), and off otherwise. It is not set by hand.
+#
+# Add-ons reach the identity provider as https://keycloak:8443 on their own
+# networks, which may have no route out of the host. With an external provider the
+# bundled Keycloak does not run, so this HAProxy carries the name instead: it ends
+# TLS with a certificate of the platform PKI for the name `keycloak`
+# (src/infra/idp-bridge/pki.yaml) and forwards the paths of the one realm to the
+# issuer's own address over TLS, checked against the public roots of the image and
+# the trust bundle of the installation (`setup --ca-bundle`).
+#
+# It holds no client secret and stores nothing. The provider checks every token and
+# every client, as it does for a caller outside. What passes and what does not is in
+# the configuration tools/lib/idp_bridge.py renders; ADR 0060, docs/architecture.md.
+#
+# Certificates and roots are read at start: after a renewal (`papaia-ctl pki renew`)
+# or an import of company roots the bridge has to be restarted.
+#
+# Log rotation for every service (json-file, at most 5 x 10 MiB per container; README
+# "Logs and log rotation").
+x-papaia-logging: &papaia-logging
+  driver: json-file
+  options:
+    max-size: "10m"
+    max-file: "5"
+
+services:
+  idp-bridge:
+    logging: *papaia-logging
+    image: haproxy:3.2.26-alpine@sha256:1c3568e520453cc8ba98c39501febcf450429c80e6cc27ecad779961d76e597c
+    restart: unless-stopped
+    user: "${UID:-1000}:${GID:-1000}"
+    volumes:
+      - type: bind
+        source: ${PAPAIA_CONFIG_DIR}/infra/idp-bridge/haproxy.cfg
+        target: /usr/local/etc/haproxy/haproxy.cfg
+        read_only: true
+        bind:
+          create_host_path: false
+      # The folder, not the files: a renewal replaces them.
+      - ${PAPAIA_CONFIG_DIR}/pki/core/idp-bridge:/run/papaia/tls:ro
+      # Beside the public roots of the image: HAProxy reads the whole folder.
+      - type: bind
+        source: ${PAPAIA_CONFIG_DIR}/certs/trust/ca-bundle.pem
+        target: /etc/ssl/certs/papaia-trust.crt
+        read_only: true
+        bind:
+          create_host_path: false
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    healthcheck:
+      # The bridge itself, not the provider: an outage out there must not turn the
+      # bridge unhealthy. `papaia-ctl doctor` asks the provider through it.
+      test: ["CMD", "wget", "-q", "-T", "3", "-O", "/dev/null", "http://127.0.0.1:8081/healthz"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+    networks:
+      papaia-net:
+        aliases: [keycloak]
+    labels:
+      de.fidonis.module: papaia-idp-bridge
+      de.fidonis.role:   tls-bridge
+      # Another issuer recreates the container, which reads its configuration at start.
+      de.fidonis.idp-bridge.issuer: ${OIDC_ISSUER}
+    profiles: [idp-bridge]

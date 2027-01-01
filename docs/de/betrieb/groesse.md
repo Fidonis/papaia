@@ -62,6 +62,7 @@ Image und Volume einmal gezählt.
 | `audit` | 3 | 2 | 1 | 0 | Audit-Log `papaia-audit` mit Datenbank |
 | `connect` | 3 | 2 | 2 | 0 | Verbindungsregister |
 | `egress` | 1 | 1 | 0 | 0 | einziger Ausgang `papaia-egress` |
+| `idp-bridge` | 1 | 1 | 0 | 0 | Brücke zu einem externen Keycloak (nur mit einem solchen, statt `keycloak`) |
 | `keycloak` | 2 | 2 | 1 | 0 | Anmeldedienst mit Datenbank |
 | `knowledge-map` | 1 | 1 | 1 | 0 | KI-Landkarte |
 | `librechat` | 6 | 6 | 6 | 0 | Chat mit Datenbanken und Weiterleitung zu Werkzeugservern außerhalb der Suite (`papaia-chat-relay`) |
@@ -83,7 +84,7 @@ Image und Volume einmal gezählt.
 | `web-search` | 6 | 6 | 2 | 0 | Websuche: SearXNG und Firecrawl |
 | `web-search-mcp` | 1 | 1 | 1 | 0 | Websuche für Personen des Arbeitsplatzes (mit `web-search` und `work`) |
 | `work` | 5 | 5 | 1 | 0 | Arbeitsplatz mit Datenbank und Textextraktion (`papaia-extract`, Apache Tika) |
-| `gesamt` | 69 | 51 | 33 | 3 | alle Kern-Profile |
+| `gesamt` | 70 | 51 | 33 | 3 | alle Kern-Profile |
 
 ## Anteil je Modul
 

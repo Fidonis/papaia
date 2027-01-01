@@ -15,6 +15,7 @@ from . import (
     edge_pki,
     envtree,
     hosted_model,
+    idp_bridge,
     ingress,
     pki,
     service_files,
@@ -244,8 +245,9 @@ def _running_containers(config_dir: Path) -> list[str] | None:
 
 
 # The services that read the trust bundle at their start only (docs/pki.md "Company CA
-# certificates"): Keycloak, and papaia-lifecycle for the status sync of a federation.
-TRUST_READERS = ("keycloak", "papaia-lifecycle")
+# certificates"): Keycloak, papaia-lifecycle for the status sync of a federation, and the
+# bridge to an external Keycloak.
+TRUST_READERS = ("keycloak", "papaia-lifecycle", idp_bridge.SERVICE)
 
 
 def _trust_readers(config_dir: Path) -> tuple[str, ...]:
