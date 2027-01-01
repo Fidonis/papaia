@@ -7,6 +7,7 @@ from __future__ import annotations
 import http.client
 import http.server
 import json
+import re
 import shutil
 import socket
 import ssl
@@ -161,6 +162,19 @@ def test_an_issuer_changed_by_hand_stops_the_render(tmp_path):
     config = _config(tmp_path, OIDC_ISSUER="https://idp.example.org/oauth2")
     with pytest.raises(idp_bridge.IssuerError, match="papaia-ctl setup"):
         idp_bridge.render(config)
+
+
+def test_the_refused_paths_reach_haproxy_as_written():
+    config = idp_bridge.haproxy_config(idp_bridge.parse(ISSUER))
+    line = next(row for row in config.splitlines() if "path_reg" in row)
+    word = line.split("path_reg -i ", 1)[1]
+    # In single quotes HAProxy changes nothing; unquoted it takes a backslash away.
+    assert word[0] == word[-1] == "'" and "'" not in word[1:-1]
+    refused = re.compile(word[1:-1], re.IGNORECASE)
+    for path in ("/realms/corp/x;y", "/realms/corp/..;/master", "/realms/corp/x\\y",
+                 "/realms/corp/..\\master", "/realms/corp/%2E%2E/x", "/realms/corp//x"):
+        assert refused.search(path), path
+    assert not refused.search("/realms/corp/.well-known/openid-configuration")
 
 
 # ── the bridge as HAProxy runs it ───────────────────────────────────────────
@@ -363,6 +377,8 @@ def test_nothing_but_the_realm_passes(bridge):
         "/realms/corp/..%2fmaster/x", "/realms/corp/%252e%252e/master/x",
         "/realms/corp//x", "//realms/corp/x", "/realms/corp/x;y=/..", "/realms/corp%2f..",
         "/realms/corp/%5c..%5cmaster", "/realms/corp/%3bx",
+        "/realms/corp/x;y", "/realms/corp/..;/master/x", "/realms/corp/x\\y",
+        "/admin/realms/corp/..\\..\\master/users",
     ]
     assert {path: ask(path)[0] for path in refused} == dict.fromkeys(refused, 403)
     assert ask("/issuer")[0] == 403 and ask("/healthz")[0] == 403

@@ -248,7 +248,9 @@ def haproxy_config(issuer: Issuer) -> str:
         "frontend keycloak_tls",
         '    bind :8443 ssl crt "@platform/server" alpn http/1.1',
         "    acl own_form path_beg /",
-        "    acl other_reading path_reg -i (//|\\\\|;|/\\.\\.?(/|$)|%2e|%2f|%5c|%3b|%25|%00)",
+        # In single quotes HAProxy takes every backslash as it is; unquoted it would read
+        # `\\|;` as the one alternative `|;`, and both characters would pass.
+        "    acl other_reading path_reg -i '(//|\\\\|;|/\\.\\.?(/|$)|%2e|%2f|%5c|%3b|%25|%00)'",
         "    http-request deny deny_status 403 if !own_form or other_reading",
         *own_path,
         f"    acl realm path /realms/{realm} /admin/realms/{realm}",
