@@ -127,6 +127,7 @@ from . import (
     support,
     topology,
     upgrade,
+    upgrade_fetch,
     upgrade_stages,
     work_history,
     work_presets,
@@ -1965,7 +1966,7 @@ def _upgrade_unlisted(problems: list[images.Problem], owners: list[str | None],
         if manifest is None or not isinstance(manifest, dict):
             print(f"ERROR: {error or 'add-on manifest is not a mapping'}", file=sys.stderr)
             return 2
-        print(f"Add-on {name} runs image(s) whose repositories the bill of materials of the "
+        print(f"Add-on {name} has image(s) whose repositories the bill of materials of the "
               "target does not list:")
         for line in images.addon_disclosure(name, addon_path, manifest, refs):
             print(line)
@@ -1986,7 +1987,8 @@ def _unlisted_hint(problems: list[images.Problem], owners: list[str | None]) -> 
     for name in sorted(n for n, all_unlisted in refused.items() if all_unlisted):
         print(f"Add-on {name} is not part of the target's delivery. If you trust it, re-run "
               f"'papaia-ctl upgrade' with --accept-unlisted-images={name}: exactly the digests "
-              "it runs now are then accepted for it, and the decision is audited.",
+              "it runs now, and with --addon-path those of its new version, are then accepted "
+              "for it, and the decision is audited.",
               file=sys.stderr)
 
 
@@ -3710,10 +3712,12 @@ def cmd_erasure_probe(args: argparse.Namespace) -> int:
         entry, _warnings = backup.resolve_restore_point(backup_dir, args.restore_point)
         manifest = backup.read_manifest(backup.snapshot_path(backup_dir, entry))
         correlation_id = module_actions.env_correlation()
+        # The index entry stands in for a manifest that names no creation time.
+        manifest["created_at"] = manifest.get("created_at") or entry.get("created_at")
         result = host_restore.erasure_probe(
             config_dir, Path(args.repo_root), backup_dir,
             restore_point=str(entry.get("id")),
-            created_at=str(manifest.get("created_at") or entry.get("created_at") or ""),
+            manifest=manifest,
             correlation_id=correlation_id,
             addons=_addon_list(args.addons),
         )
@@ -4264,6 +4268,16 @@ def cmd_restore_selectors(args: argparse.Namespace) -> int:
 # ─────────────────────────────────────────────────────────────────────────
 
 
+def cmd_upgrade_fetch(args: argparse.Namespace) -> int:
+    """Fetch the release tags (lib/upgrade_fetch.py). Exit 1 when that failed, with the
+    reason on standard output: the caller goes on with the tags of the checkout."""
+    reason = upgrade_fetch.fetch_tags(Path(args.repo_root))
+    if reason is None:
+        return 0
+    print(reason)
+    return 1
+
+
 def cmd_upgrade_resolve(args: argparse.Namespace) -> int:
     """Decide the target release from the tag list bash collected.
 
@@ -4729,6 +4743,19 @@ def cmd_upgrade_stage(args: argparse.Namespace) -> int:
             plain = us.restore_point_is_plain(config_dir, state["restore_point"])
             print(f"R0_PLAIN\t{int(plain)}")
             print(f"CORE_DUE\t{int(core_due)}")
+        elif args.action == "moved":
+            # The add-ons a stage upgrades: of the plan in --steps-file (stage 0), else of
+            # the run in progress, those whose stage has not completed.
+            if args.steps_file:
+                steps = json.loads(Path(args.steps_file).read_text(encoding="utf-8"))
+                state = None
+            else:
+                state = us.load_state(config_dir)
+                running = state is not None and state["finished"] is None \
+                    and state["abandoned"] is None
+                steps = state["steps"] if running else []
+            for name, path in us.moved_addons(steps, state):
+                print(f"MOVED\t{name}\t{path}")
         elif args.action == "steps":
             deployed = deployment.load(config_dir)
             state, stages = us.steps_to_run(
@@ -6584,6 +6611,9 @@ def build_parser() -> argparse.ArgumentParser:
     p_backup_delete.add_argument("--restore-point", action="append", required=True)
     p_backup_delete.set_defaults(func=cmd_backup_delete)
 
+    p_upgrade_fetch = sub.add_parser("upgrade-fetch")
+    p_upgrade_fetch.set_defaults(func=cmd_upgrade_fetch)
+
     p_upgrade_resolve = sub.add_parser("upgrade-resolve")
     p_upgrade_resolve.add_argument("--tags-file", required=True)
     p_upgrade_resolve.add_argument("--version", default=None)
@@ -6625,7 +6655,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_upgrade_stage.add_argument(
         "action",
         choices=["plan", "identity-check", "restore-point", "kept-key", "begin", "block", "record",
-                 "resume-check", "steps", "finish", "release-lock", "finalize",
+                 "resume-check", "steps", "moved", "finish", "release-lock", "finalize",
                  "rollback-plan", "rollback-scope", "rollback-env", "rollback-volumes",
                  "rollback-addon-volumes", "rollback-journals", "rollback-done"],
     )

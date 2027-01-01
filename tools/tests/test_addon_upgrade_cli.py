@@ -592,6 +592,21 @@ def test_accept_unlisted_images_records_after_the_switch_and_before_the_recreate
         "--outcome=completed")
 
 
+def test_the_stage_of_a_resumed_upgrade_accepts_as_well(tmp_path: Path) -> None:
+    """The flags of `upgrade --resume --accept-unlisted-images` for one module stage."""
+    done, calls = _run(tmp_path,
+                       "cmd_addon_upgrade paperless --path=@V2@ --no-backup -y --withheld-ok"
+                       " --accept-unlisted-images")
+
+    assert done.returncode == 0, done.stderr
+    verbs = _verbs(calls)
+    for step in ("py_cli addon-upgrade-plan", "py_cli addon-upgrade-apply"):
+        call = calls[verbs.index(step)]
+        assert "--accept-files" in call and "--withheld-ok" in call
+    assert "py_cli image-accept" in verbs
+    assert not any(c.startswith("cmd_backup") for c in calls)
+
+
 def test_without_the_option_nothing_is_accepted(tmp_path: Path) -> None:
     done, calls = _run(tmp_path, "cmd_addon_upgrade paperless --path=@V2@ -y")
 

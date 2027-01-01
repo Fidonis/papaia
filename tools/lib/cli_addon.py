@@ -491,14 +491,15 @@ def _provenance_refuses(name: str, addon_path: Path, repo_root: Path,
     into `shown` under the name, and `_confirm_files` confirms exactly these once the add-on
     is registered. `expected`: the digest an earlier step of the command showed; other files
     are refused. `withheld_ok` (a stage of `upgrade`): a
-    version whose files are still to be confirmed goes in place withheld. `returning` (the way
+    version whose files are still to be confirmed goes in place withheld, unless `accepted`
+    asks to confirm them now. `returning` (the way
     back an upgrade takes by itself): so does any version that was there before. An add-on
     the root `.env` lists as an unverified test add-on passes and leaves an audit row.
     Not forcible."""
     found = provenance.verdict(
         name, addon_path, repo_root, config_dir, provenance.root_env(config_dir)
     )
-    if found.refused and (returning or (withheld_ok and found.unlisted)):
+    if found.refused and (returning or (withheld_ok and found.unlisted and not accepted)):
         print(
             f"WARNING: addon '{name}' is withheld from the platform: {found.reason}. "
             "'papaia-ctl doctor addon_files' names what to do.",
