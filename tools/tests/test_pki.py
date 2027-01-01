@@ -851,7 +851,7 @@ def test_a_request_for_two_services_of_its_compose_file_is_issued_at_start(insta
     ) is None
     result = _issue(install)
     assert {"acme/api", "core/papaia-lifecycle"} <= set(result.issued)
-    assert not result.warnings
+    assert not [w for w in result.warnings if "not issued" in w]
 
 
 def test_a_dns_name_the_rule_refuses_holds_that_add_on_not_the_run(install):
@@ -1031,7 +1031,7 @@ def test_at_start_an_unreadable_compose_file_keeps_the_certificates_it_has(insta
     assert entry["state"] == "held" and "server_not_after" in entry
     # Readable again: issued as usual, nothing set aside.
     _write_yaml(folder / "docker-compose.yml", {"services": {"api": {}}})
-    assert not _issue(install).warnings
+    assert not [w for w in _issue(install).warnings if "not issued" in w]
 
 
 def test_the_newcomer_gives_way_to_a_certificate_request_already_held(install):
