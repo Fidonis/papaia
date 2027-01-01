@@ -1,0 +1,45 @@
+format: papaia.change-manifest/1
+component: core
+version: 1.17.0
+entries:
+  - id: core.model-gateway-move
+    kind: info
+    title: The upgrade from 1.16 can move the model gateway to agentgateway
+    applies_to:
+      profiles: [litellm]
+    explanation: >
+      This concerns an installation that comes from 1.16 and whose model gateway is LiteLLM; one
+      that comes from an earlier release keeps the answer it gave to the question of 1.16.0. At
+      its end the upgrade moves to agentgateway when LiteLLM holds nothing agentgateway would
+      leave behind (no model, key or team of its own, no limit set on a module's key, no route
+      agentgateway would not serve): on a terminal after one question (default yes), without a
+      terminal, as from the management panel, right away. What would stay behind is listed, and
+      only a yes moves then. Behind a reverse proxy of your own without the confirmation that no
+      forward to the gateway is left, LiteLLM stays unless the answer is yes. agentgateway has no
+      budgets, shows no usage history of LiteLLM's, generates no images and serves no Ollama API.
+      On one host LiteLLM keeps running beside it until
+      `papaia-ctl setup --enable-litellm=false`; on a distributed installation LiteLLM stops with
+      the move and its own address goes away. To stay on LiteLLM on one host, run
+      `papaia-ctl setup --model-gateway=litellm` before the upgrade; on a distributed
+      installation, run the upgrade on a terminal and answer no. `setup --model-gateway=litellm`,
+      followed by `papaia-ctl start`, also switches back afterwards.
+  - id: core.prefs-reader
+    kind: info
+    title: A tool server can read the signed-in person's preferences
+    applies_to:
+      profiles: [me]
+    explanation: >
+      The servers of Paperless-ngx and EspoCRM can read the language and appearance of the
+      signed-in person, once the pairing of the server with papaia-prefs (effect r) is approved
+      and the add-on declares its public key. Without the approval nothing changes.
+  - id: core.search-server-erasure-journal
+    kind: info
+    title: Erasures in the search server are applied again after a restore
+    applies_to:
+      profiles: [rag]
+    explanation: >
+      With the profiles rag and lifecycle on one host and a backup directory, `person erase` now
+      enters what it removes from a person's own documents in the search server in an erasure
+      journal, and `papaia-ctl start` applies it again after a restore. An erasure run before this
+      release is in no journal: after restoring a restore point from before it, erase that person
+      again.

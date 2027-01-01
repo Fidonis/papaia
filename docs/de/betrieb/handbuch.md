@@ -119,7 +119,10 @@ TLS-Serverzertifikate zu vertrauen, oder gibt den Befehl aus.
   `$PAPAIA_CONFIG_DIR/overrides/docker-compose.edge-reach.override.yml`: Ein lokaler Name
   (unterhalb von `localhost`) zeigt auf den Host (`extra_hosts` mit `host-gateway`), und die
   Variable für zusätzliche Stammzertifikate nennt `certs/edge-trust.crt` (Plattform-CA und
-  Rand-CA in einer Datei, nur öffentliche Zertifikate). Die Anmeldung im Chat braucht dafür
+  Rand-CA in einer Datei, nur öffentliche Zertifikate). Hat der Anmeldedienst einen
+  öffentlichen Namen, enthält die Datei auch die Stammzertifikate, denen dieser Host
+  vertraut: Die Dienste erreichen ihn dann auch mit einem Zertifikat einer öffentlichen
+  Zertifizierungsstelle auf seinem Proxy-Host. Die Anmeldung im Chat braucht dafür
   kein `--allow-direct-port-access`. Der Rand muss auf der Adresse antworten, für die
   `host-gateway` steht: mit dem Standard `HOST_IP=0.0.0.0` tut er das; mit `HOST_IP=127.0.0.1`
   auf Docker Desktop ja, auf Docker Engine unter Linux **nicht** (ein Container erreicht dort
@@ -178,6 +181,18 @@ wieder aktiv, und einige Add-ons starten nicht. Mit dem Profil `lifecycle` (ab W
 stattdessen Konten deaktiviert, oft auch alle Administratoren. **Vor dem Upgrade** lesen:
 [Rückweg von 1.14.0 auf 1.13.0](../wiederherstellung.md#rückweg-von-1140-auf-1130).
 Ein Modul hebt `papaia-ctl addon upgrade <modul> --path=<verzeichnis>`.
+
+**Neue Pairings der Suite.** Bringt die Ziel-Suite Austauschrechte mit, über die noch niemand
+entschieden hat, zeigt `upgrade` sie nach der Frage, ob fortgefahren werden soll – je Zeile Client,
+Ziel, Wirkungen und ob gelesen oder geschrieben wird, dazu den Prüfwert (`sha256`) der ganzen
+Liste – und fragt einmal (Vorgabe: Nein). Ein Ja wird vor dem Start der neuen Version geschrieben,
+ein weiterer `start` ist nicht nötig. Ohne Terminal leistet `--approve-pairings=<sha256>` dasselbe,
+auch mit `upgrade --resume`; ein Prüfwert einer anderen Liste wird abgelehnt, bevor sich etwas
+ändert. `--dry-run` zeigt die offenen Pairings samt Prüfwert und ändert nichts. `-y` bestätigt nie:
+Das Upgrade läuft weiter und nennt am Ende die Zahl der offenen Pairings und den Befehl zum
+Bestätigen. Mit `approvals.four_eyes: on` warten schreibende Pairings weiterhin auf eine zweite
+Person. `papaia-ctl doctor` warnt, solange Pairings der installierten Suite nicht erfasst sind.
+Ein Upgrade, das auf 1.16.x beginnt, fragt noch nicht und zeigt nur den Abschlussbericht.
 
 **Release-Tags holen.** `upgrade` holt zuerst die Tags vom Remote und fragt dabei nichts: `git`
 stellt keine Rückfrage, SSH läuft im Batch-Modus, außer Sie haben einen eigenen Befehl gesetzt
@@ -278,6 +293,39 @@ nennt. `--accept-unlisted-images` hilft nicht. Deshalb zuerst auf Kern 1.15.0 si
 Add-on auf 3.2.0 heben (papaia-addons 1.7.0):
 `papaia-ctl addon upgrade paperless --path=<papaia-addons-1.7.0>/paperless`, danach den Kern.
 Paperless 3.3.0 (papaia-addons 1.8.0) braucht Kern 1.16.0 und folgt erst danach.
+
+**Wechsel zu agentgateway beim Upgrade von 1.16.** Läuft die Installation mit LiteLLM, stellt
+das Upgrade von 1.16 sie am Ende auf agentgateway um, nach allen Stufen. Dafür fragt es das
+laufende LiteLLM, was nur dort liegt, und was agentgateway an der Konfiguration nicht bedient.
+
+- Bleibt nichts zurück, ist die Vorgabe der Frage „ja“. **Ohne Terminal** (Ein- oder Ausgabe
+  ist keines, etwa bei einem Upgrade aus dem Manager) wechselt die Installation dann **ohne
+  Rückfrage**.
+- Bleibt etwas zurück, nennt das Upgrade jeden Punkt; ohne ein „ja“ bleibt LiteLLM. Dazu
+  zählen jedes Modell, das noch in der Datenbank von LiteLLM steht (auch wenn die Modelldatei
+  es schon nennt: nur dort liegt sein Serverschlüssel), Schlüssel, Budgets, Ratengrenzen und
+  Sperren, Teams und Routen.
+- LiteLLM bleibt außerdem, wenn `PAPAIA_MODEL_GATEWAY=litellm` gesetzt ist (ein Host), wenn bei
+  eigenem Reverse Proxy nicht bestätigt ist, dass keine Weiterleitung auf Port 4000 mehr besteht
+  (auf einem Terminal fragt das Upgrade danach), oder wenn LiteLLM nicht antwortet.
+
+Das Upgrade ist in jedem Fall abgeschlossen. Wer LiteLLM behalten will, setzt vorher
+`papaia-ctl setup --model-gateway=litellm` (ein Host) oder antwortet mit „nein“. Zurück geht es
+mit `papaia-ctl setup --model-gateway=litellm` und `papaia-ctl start`.
+
+**Vorher ansehen:** `papaia-ctl model-gateway migrate-report` nennt, was in der Datenbank von
+LiteLLM liegt. Mit `--write` übernimmt der Befehl Modelle und Schlüssel, soweit das geht, in
+`models.yaml` und `keys.yaml`; einen noch nicht angegebenen Modellserver außerhalb der
+Installation trägt er nur mit `--declare-servers` ein. Schlüsselwerte schreibt er nicht: den
+Serverschlüssel eines Modells vor dem Löschen in LiteLLM eintragen. Solange LiteLLM das Modell
+noch führt, steht sein Name in `PAPAIA_MODEL_DATABASE_ROUTES` und es gilt die niedrigere
+Datenklasse; den Namen danach dort entfernen.
+
+**Was mit dem Wechsel wegfällt,** auch wenn nichts genannt wird: die Nutzungshistorie von
+LiteLLM wird nicht mehr angezeigt (sie bleibt in seiner Datenbank), Bildgenerierung und die
+Ollama-API werden nicht bedient, und es gibt keine Budgets, Benutzer und Teams. In einer
+verteilten Installation entfällt die eigene Adresse von LiteLLM. Einzelheiten:
+[model-gateway.md](../../model-gateway.md#the-move-at-the-upgrade-from-116).
 
 **Nach dem Wechsel gleicht der Befehl den Kern ab.** Lief das Modul, bindet `addon upgrade` die
 neue Version danach an den laufenden Kern an, wie `addon start`: Netze, Proxy-Hosts und in Keycloak

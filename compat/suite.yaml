@@ -171,3 +171,22 @@ suites:
       qdrant: ">=4.0.0,<5.0.0"
       qdrant-connect: ">=4.0.0,<5.0.0"
       espocrm: ">=0.2.0,<0.3.0"
+  - suite: 1.17.0
+    status: candidate
+    core: ">=1.17.0,<1.18.0"
+    addon_api:
+      min: 1
+      current: 34
+    # Planned versions: those of 1.16.0, until a module of the suite moves.
+    versions:
+      manager: ">=1.14.0,<1.15.0"
+      papaia-me: ">=0.5.0,<0.6.0"
+      papaia-work: ">=0.6.0,<0.7.0"
+      papaia-studio: ">=0.3.0,<0.4.0"
+      papaia-flow: ">=0.3.0,<0.4.0"
+      papaia-assist: ">=0.2.0,<0.3.0"
+      paperless: ">=3.0.0,<4.0.0"
+      papaia-connect: ">=0.3.0,<0.4.0"
+      qdrant: ">=4.0.0,<5.0.0"
+      qdrant-connect: ">=4.0.0,<5.0.0"
+      espocrm: ">=0.2.0,<0.3.0"

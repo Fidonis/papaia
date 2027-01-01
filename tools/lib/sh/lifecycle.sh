@@ -30,7 +30,8 @@ _cluster_require_unlocked() {
 # Run docker compose start/stop/up/down on every active addon. Goes through
 # _addon_compose (addon.sh) so teardown uses the same project name and env files
 # as bring-up -- a templated `networks.*.name` otherwise resolves to its bare
-# fallback here and leaves the per-deployment bridge orphaned.
+# fallback here and leaves the per-deployment bridge orphaned. An add-on whose Compose
+# project belongs to another installation on this host is named and left alone.
 # $1 = compose verb ("stop" or "down"), rest = extra docker compose flags
 _addon_compose_all() {
     local verb="$1"; shift
@@ -38,6 +39,10 @@ _addon_compose_all() {
     local addon_name addon_path
     while IFS= read -r addon_name; do
         [ -z "$addon_name" ] && continue
+        if ! _addon_require_own "$addon_name"; then
+            warn "  addon $addon_name: no 'docker compose $verb', its containers are not of this installation"
+            continue
+        fi
         addon_path="$(_addon_path "$addon_name")"
         info "  addon $addon_name: docker compose $verb"
         _addon_compose "$verb" "$addon_name" "$addon_path" ${extra[@]+"${extra[@]}"}
@@ -406,6 +411,30 @@ _me_web_reload_module_ca() {
     fi
 }
 
+# After a switch back from `kritis` the bundled proxy starts with its folder of the platform
+# PKI once more, because its stored hosts name files there (lib/module_tls.py,
+# edge_hosts_left). Once npm-provision has rewritten them, a running proxy is recreated
+# without the folder, so `standard` does not keep a client key mounted. Nothing happens under
+# `kritis`, or while a host made by hand still names a file there. Never fatal: the next
+# `start` leaves the folder out as well.
+_edge_release_module_tls() {
+    [ -f "$CONFIG_DIR/overrides/docker-compose.module-tls.override.yml" ] || return 0
+    local released
+    released="$(py_cli module-tls-release)" || return 0
+    [ "${released%$'\r'}" = released ] || return 0
+    _core_overrides quiet
+    local -a core_args=(-f "$COMPOSE_FILE" ${CORE_OVERRIDES[@]+"${CORE_OVERRIDES[@]}"}
+        --env-file "$REPO_ROOT/src/.env")
+    [ -n "$(docker compose ${core_args[@]+"${core_args[@]}"} ps --status running --quiet \
+        nginx-proxy-manager 2>/dev/null)" ] || return 0
+    info "Recreating the proxy without the certificates of the kritis profile"
+    if ! docker compose ${core_args[@]+"${core_args[@]}"} up -d --no-deps --wait \
+            nginx-proxy-manager; then
+        warn "The proxy was not recreated without the certificates of the kritis profile; run"
+        warn "'papaia-ctl start' again."
+    fi
+}
+
 # ── post-restore before the first module ────────────────────────────────
 # The step is `papaia-ctl post-restore` (backup.sh, lib/post_restore.py). A restore that
 # wrote something leaves $CONFIG_DIR/post-restore.pending with the second it began, until
@@ -517,7 +546,7 @@ _require_no_pending_post_restore() {
     exit 2
 }
 
-# ── the erasure journal of core modules (lib/core_journal.py) ───────────
+# ── the erasure journals of core modules (lib/core_journal.py) ──────────
 # What the next `up` of the core must not create, as `--scale` flags and by name, and the
 # modules `start` reports as not started. Set by _core_journal_before_up.
 CORE_HOLD_FLAGS=()
@@ -526,10 +555,11 @@ CORE_HELD_MODULES=""
 CORE_JOURNAL_REASON=""
 
 # Before the core comes up: the volume of each module's own journal copy is handed to its
-# user, and what a restore left due is applied to its database while the module is
-# stopped. A module that cannot be brought level with its journal is held: `up` does not
-# create its services, the step stays due and `start` fails at its end. Non-zero only when
-# it cannot be told what is due: then nothing of the core may start.
+# user (the search server has none), and what a restore left due is applied to its
+# database while the module is stopped. A module that cannot be brought level with its
+# journal is held: `up` does not create its services, the step stays due and `start` fails
+# at its end. Non-zero only when it cannot be told what is due: then nothing of the core
+# may start.
 # $1 = the profiles of this start ("" = the configured ones), $2... = the arguments `up`
 # gets before its verb
 _core_journal_before_up() {
@@ -594,6 +624,13 @@ _core_journal_apply() {
             return 1
         fi
     fi
+    # "-": no service of the module writes or applies its journal, papaia-ctl does.
+    if [ "$init" = "-" ]; then
+        [ "${#actions[@]}" -gt 0 ] || return 0
+        _knowledge_journal_apply "$name" "$backend" "$database" "$cid" \
+            ${compose_args[@]+"${compose_args[@]}"}
+        return
+    fi
     if ! docker compose ${compose_args[@]+"${compose_args[@]}"} \
             run --rm -T --no-deps "$init" < /dev/null; then
         CORE_JOURNAL_REASON="the volume of its journal copy could not be prepared"
@@ -605,7 +642,7 @@ _core_journal_apply() {
         CORE_JOURNAL_REASON="its database did not come up"
         return 1
     fi
-    local action status output recorded rc kind text
+    local action status output
     for action in ${actions[@]+"${actions[@]}"}; do
         output="$(mktemp)"
         # The output is kept as well: an `erasure-replay` reports its counts in it.
@@ -617,26 +654,68 @@ _core_journal_apply() {
             piped=(${PIPESTATUS[@]+"${PIPESTATUS[@]}"})
         fi
         status="${piped[0]:-1}"
-        recorded="" rc=0
-        recorded="$(py_cli module-actions-done --name="$name" --action="$action" \
-            --exit-code="$status" --output="$output")" || rc=$?
-        rm -f "$output"
-        if [ "$rc" -ne 0 ]; then
-            CORE_JOURNAL_REASON="$action could not be recorded; it stays due"
-            return 1
-        fi
-        while IFS=$'\t' read -r kind text; do
-            case "$kind" in
-                COUNT) info "  $name: ${text%$'\r'}" ;;
-                WARN) warn "  ${text%$'\r'}" ;;
-            esac
-        done <<< "$recorded"
-        if [ "$status" -ne 0 ]; then
-            CORE_JOURNAL_REASON="$action failed (exit $status); it stays due"
-            return 1
-        fi
+        _core_journal_record "$name" "$action" "$status" "$output" || return 1
     done
     return 0
+}
+
+# Records one run of a due action of a core module (the audit row and, on exit 0, the step
+# done) and removes its output file. $1 name, $2 action, $3 exit status, $4 output file.
+# Non-zero with the reason in CORE_JOURNAL_REASON.
+_core_journal_record() {
+    local name="$1" action="$2" status="$3" output="$4" recorded="" rc=0 kind text
+    recorded="$(py_cli module-actions-done --name="$name" --action="$action" \
+        --exit-code="$status" --output="$output")" || rc=$?
+    rm -f "$output"
+    if [ "$rc" -ne 0 ]; then
+        CORE_JOURNAL_REASON="$action could not be recorded; it stays due"
+        return 1
+    fi
+    while IFS=$'\t' read -r kind text; do
+        case "$kind" in
+            COUNT) info "  $name: ${text%$'\r'}" ;;
+            WARN) warn "  ${text%$'\r'}" ;;
+        esac
+    done <<< "$recorded"
+    if [ "$status" -ne 0 ]; then
+        CORE_JOURNAL_REASON="$action failed (exit $status); it stays due"
+        return 1
+    fi
+}
+
+# The erasure journal of the search server, applied by papaia-ctl itself
+# (lib/knowledge_journal.py): the server stays stopped, a one-off container of it reads and
+# deletes in its database, and the host matches the journal in between. $1 name, $2
+# service, $3 database, $4 correlation id, $5... the compose arguments. Non-zero with the
+# reason in CORE_JOURNAL_REASON.
+_knowledge_journal_apply() {
+    local name="$1" backend="$2" database="$3" cid="$4"; shift 4
+    local output status=0
+    output="$(mktemp)"
+    _knowledge_journal_steps "$backend" "$database" "$cid" "$@" > "$output" || status=$?
+    _core_journal_record "$name" erasure-replay "$status" "$output"
+}
+
+# Prints the row `erasure_replayed`. What passes between the host and the container names
+# persons: it stays in variables and pipes.
+_knowledge_journal_steps() {
+    local backend="$1" database="$2" cid="$3"; shift 3
+    local request="" holders="" answer="" script=""
+    request="$(py_cli knowledge-journal begin | tr -d '\r')" || return 3
+    if [ -n "$request" ]; then
+        script="$(py_cli knowledge-journal script | tr -d '\r')" || return 3
+        docker compose "$@" up -d --wait --no-deps --no-recreate "$database" \
+            < /dev/null >&2 || return 3
+        holders="$(printf '%s' "$request" | docker compose "$@" run --rm -T --no-deps \
+            --entrypoint python "$backend" -I -c "$script")" || return 3
+        request="$(printf '%s' "$holders" | py_cli knowledge-journal match | tr -d '\r')" \
+            || return 3
+        answer="$(printf '%s' "$request" | docker compose "$@" run --rm -T --no-deps \
+            --entrypoint python "$backend" -I -c "$script")" || return 3
+        # No answer is not an empty journal.
+        [ -n "$answer" ] || return 3
+    fi
+    printf '%s' "$answer" | py_cli knowledge-journal row --cid="$cid"
 }
 
 # A core module with a step due stays stopped until `start` ran it (after a restore without
@@ -663,8 +742,8 @@ _core_journal_leave_blocked() {
     local blocked="" service
     local -a left=()
     if ! blocked="$(py_cli core-journal-blocked-services 2>/dev/null | tr -d '\r')"; then
-        # Not knowing, the workplace is left to `start`.
-        blocked="papaia-work-bff work-web"
+        # Not knowing, the workplace and the search server are left to `start`.
+        blocked="papaia-work-bff work-web qdrant-mcp qdrant-mcp-tls"
     fi
     [ -n "$blocked" ] || return 0
     for service in ${services[@]+"${services[@]}"}; do
@@ -898,6 +977,8 @@ cmd_start() {
     else
         docker compose ${compose_args[@]+"${compose_args[@]}"} up ${up_flags[@]+"${up_flags[@]}"}
     fi
+    # For the move of `upgrade` (upgrade.sh): a step that fails from here on leaves them up.
+    [ -z "${PAPAIA_STARTED_MARKER:-}" ] || : > "$PAPAIA_STARTED_MARKER"
 
     # After `up`, so LiteLLM is there when LocalAI answers. The init job need not have
     # finished: LocalAI reads a model's `<name>.yaml` on the first request for it.
@@ -1005,6 +1086,8 @@ cmd_start() {
         failed_steps+=("Add-on(s) not started: ${addons_not_started}. The core and the other add-ons run; fix the cause above, then run 'papaia-ctl addon start <name>' for each (or upgrade the add-on to a version that starts).")
     fi
 
+    _edge_release_module_tls
+
     # papaia-ctl's own audit rows (this start's included) to papaia-audit, once it answers
     # (lib/audit_delivery.py). Rows that do not go now wait; `doctor audit_outbox` warns.
     py_cli audit-deliver --wait=60 --quiet || true
@@ -1109,6 +1192,14 @@ _model_keys_sync() {
             esac
         done
         core_changed="$changed_now"
+    fi
+    # Nor one that only `start` with its profile may create (a step is due).
+    if [ -n "$core_changed" ]; then
+        local -a services=()
+        read -ra services <<< "$core_changed"
+        _core_journal_leave_blocked
+        core_changed=""
+        [ "${#services[@]}" -eq 0 ] || core_changed=" ${services[*]}"
     fi
     if [ -n "$core_changed" ]; then
         info "  new model key for core service(s):${core_changed}; starting them again"
@@ -1386,9 +1477,11 @@ cmd_catalog_render() {
 
 cmd_model_migrate_report() {
     local config_dir="$DEFAULT_CONFIG_DIR"
+    local -a flags=()
     while [ $# -gt 0 ]; do
         case "$1" in
             --config-dir=*) config_dir="${1#*=}" ;;
+            --write|--declare-servers) flags+=("$1") ;;
             -h|--help) usage; exit 0 ;;
             *) error "Unknown option for model-gateway migrate-report: $1"; exit 2 ;;
         esac
@@ -1396,7 +1489,7 @@ cmd_model_migrate_report() {
     done
     CONFIG_DIR="$config_dir"
     _require_setup_done
-    py_cli model-migrate-report
+    py_cli model-migrate-report ${flags[@]+"${flags[@]}"}
 }
 
 # papaia-ctl rag egress: the RAG ingester's allow list at papaia-egress follows its job
@@ -1679,20 +1772,35 @@ _person_verify() {
 
 # After restore, rollback and recover-snapshot, once the stack is up: $1 the trigger,
 # $2 the restore point (empty for recover-snapshot). Findings hold the start gate closed
-# (lib/erasure_verify.py); the command that ran it still succeeds and names the next
-# step. Only with the lifecycle profile, which keeps the erasure journal.
+# (lib/erasure_verify.py). _ERASURE_PROBLEM then says what the state of the platform is, and
+# the command that ran it repeats that and ends with another status than 0; empty when there
+# is nothing to do. Only with the lifecycle profile, which keeps the erasure journal.
 _erasure_verify_after() {
     local trigger="$1" point="${2:-}"
     local -a flags=(--trigger="$trigger")
     [ -n "$point" ] && flags+=(--restore-point="$point")
     local rc=0
+    _ERASURE_PROBLEM=""
     ( _person_verify ${flags[@]+"${flags[@]}"} ) || rc=$?
     case "$rc" in
         0|3) ;;
-        1) warn "Data of erased persons is back (see above). Erase it again, or acknowledge:"
-           warn "  papaia-ctl person verify-erasures --ack --reason=<text>" ;;
-        *) warn "The erasure check could not check every part (see above); run"
+        2) warn "The erasure check could not check every part (see above); run"
            warn "'papaia-ctl person verify-erasures' once it is reachable." ;;
+        4) _ERASURE_PROBLEM="the platform is held closed for data of erased persons"
+           warn "The platform is held closed for data of erased persons (see above). Check again:"
+           warn "  papaia-ctl person verify-erasures"
+           warn "What is still back then: erase it again, or acknowledge:"
+           warn "  papaia-ctl person verify-erasures --ack --reason=<text>" ;;
+        5) _ERASURE_PROBLEM="data of erased persons is back and the platform could not be held closed"
+           warn "Data of erased persons is back and the platform could not be held closed (see above):"
+           warn "users may get in. Bring papaia-lifecycle up, then check again, which sets the hold:"
+           warn "  papaia-ctl start"
+           warn "  papaia-ctl person verify-erasures"
+           warn "If the hold fails again, keep users out with 'papaia-ctl stop' until it is resolved." ;;
+        *) _ERASURE_PROBLEM="the erasure check did not finish"
+           warn "The erasure check did not finish (exit code $rc, see above). Whether data of erased"
+           warn "persons is back and whether the platform is closed is not known. Check again:"
+           warn "  papaia-ctl person verify-erasures" ;;
     esac
     return 0
 }

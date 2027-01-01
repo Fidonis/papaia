@@ -243,6 +243,7 @@ def test_healthy_installation_passes_and_validates(stack):
         SKIP,  # source_protection: no SQL Server source
         SKIP,  # identity: no federation
         SKIP,  # realm: no realm sync account in the fixture
+        SKIP,  # pairings: the fixture checkout has no bill of materials
         SKIP,  # paperless_gate: no add-on serves mcp-paperless
         SKIP,  # people_members: no module lists persons of the realm
         SKIP,  # rollback_window: no rollback key on this host
@@ -310,6 +311,7 @@ def test_registry_names_are_unique_and_in_the_documented_order():
         "source_protection",
         "identity",
         "realm",
+        "pairings",
         "paperless_gate",
         "people_members",
         "rollback_window",
@@ -3105,6 +3107,57 @@ def test_siem_does_not_pass_on_a_malformed_list_of_refused_sources(stack, value)
     assert found.status == FAIL and "cannot be read" in found.summary
 
 
+def _audit_source(stack, monkeypatch, *, age: int = 3 * 3600, state: str = "running") -> None:
+    """The add-on of the stack is the audit source mcp-paperless, with a certificate issued
+    `age` seconds before the check."""
+    source = "mcp-paperless"
+    monkeypatch.setattr(doctor.cli_addon, "addon_source_owners",
+                        lambda *_: {source: "paperless", "papaia-flow": "flow"})
+    path = stack["config"] / "deployment.yaml"
+    deployed = yaml.safe_load(path.read_text(encoding="utf-8"))
+    for entry in deployed["addons"]:
+        entry["state"] = state
+    path.write_text(yaml.safe_dump(deployed), encoding="utf-8")
+    base = stack["config"] / "infra" / "audit"
+    folder = base / "clients" / source
+    folder.mkdir(parents=True)
+    issued = NOW.timestamp() - age
+    os.utime(folder, (issued, issued))
+    (base / "service").mkdir(exist_ok=True)
+    (base / "service" / "sources.json").write_text(json.dumps(
+        {"format": "papaia.audit-sources/1", "sources": {source: ["sha256:00"]}}))
+
+
+def _siem_with(stack, report: dict) -> doctor.CheckResult:
+    return siem_result(stack, siem_docker(report),
+                       PAPAIA_AUDIT_SIEM_TARGET="syslog-tls://siem.example.org")
+
+
+def test_siem_warns_about_an_add_on_that_never_stored_an_event(stack, monkeypatch):
+    """Its rows wait in its own database, which nothing here reads (#1137)."""
+    _audit_source(stack, monkeypatch)
+    found = _siem_with(stack, siem_report(siem_target()))
+    assert found.status == WARN
+    assert "mcp-paperless (add-on paperless)" in found.summary
+    assert "papaia-flow" not in found.summary  # it has a chain
+    assert found.details["never_delivered"] == ["mcp-paperless"]
+
+
+@pytest.mark.parametrize("case", ["delivered", "new", "stopped", "refused", "unverified"])
+def test_siem_does_not_judge_a_source_it_cannot_or_need_not(stack, monkeypatch, case):
+    _audit_source(stack, monkeypatch, age=60 if case == "new" else 3 * 3600,
+                  state="stopped" if case == "stopped" else "running")
+    report = siem_report(
+        siem_target(), verify={"mcp-paperless": 1} if case == "delivered" else None,
+        verify_age=None if case == "unverified" else 600)
+    if case == "refused":
+        report["refused_sources"] = [
+            {"source": "mcp-paperless", "source_seq": 1, "age_seconds": 40}]
+    found = _siem_with(stack, report)
+    assert "never_delivered" not in found.details
+    assert found.status == {"refused": FAIL, "unverified": WARN}.get(case, PASS), found.summary
+
+
 def test_siem_fails_when_its_report_cannot_be_read(stack):
     found = siem_result(stack, siem_docker("not json", code=1),
                         PAPAIA_AUDIT_SIEM_TARGET="syslog-tls://siem.example.org")
@@ -3270,3 +3323,28 @@ def test_an_edge_the_services_reach_is_not_named(stack, monkeypatch, case):
 
     assert check.status == PASS
     assert "edge_reach" not in check.details
+
+
+def test_pairings_of_the_suite_that_are_not_recorded_warn(stack, monkeypatch):
+    from lib import pairing_approval
+
+    pairing = {"client": "papaia-studio-gateway", "audience": "mcp-paperless", "effects": ["r"]}
+    monkeypatch.setattr(pairing_approval, "_trusted_bom",
+                        lambda root, anchor=None: {"suite": "1.17.0", "pairings": [pairing]})
+    found = result(run_doctor(stack), "pairings")
+    assert found.status == WARN
+    assert "1 pairing(s) of suite 1.17.0 are not recorded" in found.summary
+    assert found.details["not_recorded"] == ["papaia-studio-gateway -> mcp-paperless (r)"]
+    # An external provider takes its token exchanges from the recorded list, too.
+    set_env(stack, AUTH_PROVIDER="external_oidc")
+    assert result(run_doctor(stack), "pairings").status == WARN
+
+    monkeypatch.setattr(pairing_approval, "_trusted_bom",
+                        lambda root, anchor=None: {"suite": "1.17.0", "pairings": []})
+    assert result(run_doctor(stack), "pairings").status == PASS
+
+    def unreadable(root, anchor=None):
+        raise pairing_approval.PairingError("signature does not verify")
+
+    monkeypatch.setattr(pairing_approval, "_trusted_bom", unreadable)
+    assert result(run_doctor(stack), "pairings").status == WARN

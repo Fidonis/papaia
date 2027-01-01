@@ -12,6 +12,255 @@ based on merged pull requests; this file mirrors the published releases.
 
 <!-- Updated automatically by release-drafter as PRs are merged to `main`. -->
 
+### Upgrade notes
+
+- **The upgrade from 1.16 can move the model gateway from LiteLLM to agentgateway, also without a
+  terminal,** for example when it is started from the management panel. It does so when LiteLLM
+  holds nothing agentgateway would leave behind (see "Changed"). To stay on LiteLLM on one host,
+  run `papaia-ctl setup --model-gateway=litellm` before the upgrade. On a distributed
+  installation, run the upgrade on a terminal and answer no.
+- **Chat routes rated `special` or `professional_secret` gather nothing for the company or a team
+  any more** (#1023). A request of the chat names no data class and counts as the class of its
+  route. A person's own memory learns as before; `docs/memory.md` says what it takes to gather
+  from the chat there.
+- **An upgrade from 1.16 does not ask about the pairings of the new suite.** Its closing report
+  lists the open ones and names the command that confirms them.
+- **An upgrade from 1.16.1 or earlier checks the new images of an add-on only in the add-on's
+  stage.** Where that stage refuses an image the bill of materials does not list and you trust it,
+  continue with `papaia-ctl upgrade --resume --accept-unlisted-images=<add-on>`.
+
+### Added
+
+- **Exact egress hosts set by the operator** (add-on contract generation 33). An add-on that
+  declares a frame under `networks.egress.operator_hosts` (`*.example.org`) gets the exact hosts
+  the operator lists for it in `security/egress-operator-hosts.yaml`, on port 443, for hosts
+  that depend on the installation such as a tenant name. An add-on without a frame gets none and
+  a host outside the frame stops the render; a protected host is left off the list with a warning
+  (`docs/egress.md`, "Operator hosts", ADR 0054).
+- **The connection registry as a source of the egress proxy** (profile `connect`, ADR 0055):
+  the source `papaia-connect` has an empty allow list, and exactly `login.microsoftonline.com:443`
+  while the switch `CONNECT_M365_PERSONS=direct` (read only by `papaia-ctl`) is set in
+  `infra/connect/.env`. The registry and the proxy
+  share the internal network `<project>-papaia-connect-egress`. The registry's own network stays
+  routed until a release of the registry reads its signing keys at an internal address
+  (ADR 0055); the pinned image does not, so the registry connects as before. The next
+  start recreates the registry and the proxy to join the new network, and a
+  `PAPAIA_SUBNET_POOL` takes one more block (`docs/egress.md`, "The connection registry").
+- **A declared inference host works with the model gateway on another node** (#1093, ADR 0059):
+  while such a host is a route, the gateway's node runs a `papaia-egress` of its own that holds the
+  gateway's hosts, the protected hosts and the corporate proxy, and nothing of another source.
+  `topology firewall` lists the connection from that node and `doctor` asks the host from there.
+  Until now the render refused the route in the presets `dmz-split` and `dmz-edge`
+  (`docs/distributed.md`, "A declared inference host").
+- **Prices per model** (#1108). An entry of `overlay/ai/model-gateway/models.yaml` takes
+  `price: {input, output}` per one million tokens. Both gateways record the cost of each request
+  with it, and costs set in the overlay of LiteLLM's configuration are carried over to
+  agentgateway. A model without a price is told apart from a price of 0.
+  `papaia-ctl settings set models.currency EUR` labels the amounts (default USD; no conversion).
+- **Checked model changes for papaia-manager** (#1107, #1108, ADR 0056). The core checks and
+  writes them with `model-config-show`, `-check`, `-apply`, `-approve`, `-reject` and `-revert`:
+  they change `models.yaml`, the default models and a provider key after the checks of the render,
+  with an audit row per object. While `approvals.four_eyes` is on, another person approves a
+  change. A stored key is used only for the server it serves already, and a server address that
+  points into the installation is refused unless it is one of the stack's model servers. The new
+  realm role `agentgateway-editor` says who may change models on the page Models of
+  papaia-manager, which needs papaia-manager 1.15.0. It is part of no composite role,
+  `papaia-admin` included. With the bundled Keycloak the next `start` adds it to a running realm;
+  with an external identity provider, create the role there by hand. agentgateway's read-only UI
+  says where models are changed and with which role.
+- **`PAPAIA_DEFAULT_STRUCTURED_MODEL`** names a model of its own for `papaia-structured`; without
+  it the alias follows `PAPAIA_DEFAULT_MODEL` as before.
+- **`papaia-ctl model-gateway migrate-report --write`** puts the models (with their prices) and
+  keys that can be taken over into `models.yaml` and `keys.yaml`; `--declare-servers` also
+  declares servers outside the installation. The report names teams and routes too. A model taken
+  over is named in `PAPAIA_MODEL_DATABASE_ROUTES` until it is deleted in LiteLLM (#1088).
+- **`upgrade` asks about the pairings a new suite brings** (#1122). It shows the pairings of the
+  target that nobody has decided on, read and write marked, and asks once (default: no); a yes is
+  written before the target starts, so no further `start` is needed. `--approve-pairings=<sha256>`
+  does the same without a terminal, also with `--resume`, and the sha256 of another list is refused
+  before anything changes. `-y` never confirms: the closing report then names what stays open with
+  the command. `--dry-run` lists the pairings, and `doctor pairings` warns while pairings of the
+  installed suite are not recorded. The question comes with upgrades started from 1.17.0.
+- **A distributed installation restores encrypted restore points** (#1091).
+  `papaia-ctl restore --identity=FILE|-` opens the point on the controller and sends each node its
+  data through the connection, without a decrypted copy of an archive on a node or the controller,
+  also after an abort. A missing or wrong key ends the run before the first change
+  (`docs/distributed.md`).
+- **The memory database has a schema version and forward-only migrations** (#1022). The schema job
+  applies what a database lacks in one transaction. `papaia-memory` refuses to start on a database
+  newer than its image, and `person export` and `person erase` of it refuse too; the way back is
+  the restore point from before the upgrade.
+- **The manager's pages are in the platform catalog** (#1074), so that modules can link to its
+  pages for modules, user accounts (bundled Keycloak only) and the audit log, while the profile
+  `manager` is on and has an https address. The module switcher shows the manager to
+  `manager-admin`, `papaia-admin`, `papaia-auditor`, `papaia-confirm` and `memory-editor` only.
+- **`addon forget` removes the service of a module from papaia-connect** (#1095). For a module
+  with service accounts, the registry removes what it holds for the service (the accounts of its
+  service accounts, bindings and mandates) after a dry run and the confirmation.
+- **`addon check` refuses a personal area that shares its audience with tools for services**
+  (#1092, ADR 0045). Install, start, upgrade and rollback refuse it too, with the text of the realm
+  sync, before anything is written. With an external identity provider it is only a warning.
+- **A tool server can read the signed-in person's preferences** (#718, ADR 0046, add-on contract
+  generation 34). The naming register marks the resource clients `mcp-paperless` and `mcp-espocrm`
+  as preferences readers. With the approved pairing of such a client with `papaia-prefs` (effect
+  `r`), the profile `me` on, the server installed and the add-on's public key declared in
+  `client_keys`, the realm sync lets the client exchange a token it received for one that reads the
+  person's preferences. Without these the client stays bearer-only, and an installation without
+  such a pairing is not changed. An add-on that declares the key of one of these clients lists
+  `requires.addon_api: [34]`. To use it, with an add-on version that declares its key, run
+  `papaia-ctl pairing approve --client=mcp-paperless --audience=papaia-prefs --effects=r` (or for
+  `mcp-espocrm`), then `papaia-ctl start`.
+
+### Changed
+
+- **The upgrade from 1.16 moves an installation from LiteLLM to agentgateway** (#1088, ADR 0057)
+  when LiteLLM holds nothing agentgateway would leave behind: on a terminal after one question
+  (default yes), without a terminal right away. What would stay behind is named, such as models in
+  LiteLLM's database, keys, budgets, rate limits, teams and routes, and only a yes moves then.
+  A LiteLLM named on purpose and a reverse proxy of your own without the confirmation that no
+  forward to the gateway is left also keep LiteLLM unless the answer is yes, and a LiteLLM that
+  does not answer stays. An installation that comes from before 1.16 keeps the answer it gave to
+  the question of 1.16.0. agentgateway has no budgets, shows no usage history of LiteLLM's,
+  generates no images and serves no Ollama API. On one host LiteLLM keeps running beside
+  agentgateway until `papaia-ctl setup --enable-litellm=false`; on a distributed installation it
+  stops with the move and its own address goes away. `papaia-ctl setup --model-gateway=litellm`,
+  then `start`, switches back.
+- **A model address in `models.yaml` with a `?` or `#` and nothing after it is refused too**
+  (#1108), like one with a query or a fragment: the render stops and names the model. Take such a
+  sign out before the upgrade.
+- **LiteLLM 1.116.0 (was 1.115.1)** and **Firecrawl 2.11.995 (was 2.11.991).** LiteLLM 1.116.0
+  takes the total a provider names in its answer as the cost of a request. While a model has an
+  input or output price, the render sets
+  `litellm_settings.custom_pricing_overrides_provider_returned_cost`, so that price keeps
+  counting.
+- **Nothing is gathered for the company or a team from conversations of the class `special` or
+  `professional_secret`** (#1023). A request that names no class, as of the chat, counts as the
+  class of its route. A person's own memory learns as before.
+- **Learning for a person's memory follows the gateway's checks and the class a request names**
+  (#1149, #1165, `docs/memory.md`).
+- **Earlier answers are left out in two more cases** (#1025). While a person has their memory
+  switched off, the gateway takes out of earlier answers what they repeat from that person's
+  entries. While `papaia-memory` does not answer, the model asked in a request of a person gets a
+  note in place of each earlier answer if it is not rated, or if it is rated below `confidential`
+  and another conversation model is rated higher. The chat keeps the conversation, and after the
+  outage the answers go to the model again.
+- **A statement that only adds a clause to a waiting one** is put to the model once more, alone, so
+  that the two can be counted together (#1027).
+- **A `client_keys` file that cannot be used counts as no key for its client** (#1170).
+  `realm sync` and `realm keys apply` name the client and the reason, remove the keys registered
+  for that client and apply the other files. `realm sync --check` reports a fail, and
+  `realm keys apply` exits 1 while a file of the named module cannot be used.
+- **The erasure probe of a restore and the journal list of `rollback` count journal entries from
+  the start of the backup of the restore point** (#1168).
+- **`doctor model_endpoints` asks the declared hosts while LiteLLM is off** (#1093): it asks from
+  `papaia-egress` as agentgateway's source, on a single host too. Until now it skipped them, so a
+  host that does not answer now shows as a failed check.
+
+### Fixed
+
+- **`upgrade --accept-unlisted-images` also accepts the images of the add-on version `--addon-path`
+  moves to** (#1113). Stage 0 checks the images of every add-on the run moves, old and new version,
+  with `--dry-run` too: an image that would be refused stops the upgrade before anything is
+  changed, and `addon rollback` can still go back to the running version. `upgrade --resume` takes
+  the option now, for a stage that refuses a new image; the stage then also confirms the files of a
+  module no bill of materials lists instead of putting it in place withheld. An upgrade started
+  from 1.16.1 or earlier does not check the new version in stage 0 yet.
+- **`upgrade` no longer hangs at "Fetching release tags..."** (#1114). The fetch asks no question
+  (no `git` prompt, SSH in batch mode unless `GIT_SSH_COMMAND`, `GIT_SSH` or `core.sshCommand` is
+  set, no terminal), ends after 60 seconds, names why it failed and goes on with the tags of the
+  checkout. An upgrade started from 1.16.1 or earlier does not do this yet.
+- **A request to forget looks a second time** (#1024) for the same matter, over all entries and
+  open suggestions of the person. An open suggestion it finds is dropped; for an entry, Mein
+  Bereich asks whether to drop it, and that question ends when the entry does.
+- **A restore no longer brings an erased person's own documents back into the search server**
+  (#1090, ADR 0058). `person erase` enters what it removes there in the erasure journal
+  `knowledge-base`, and `start` applies it again after `restore`, `rollback` and
+  `recover-snapshot`, before `qdrant-mcp` serves; `person verify-erasures` asks the search server
+  too. `restore --no-restart` stops the search server and `qdrant` before it writes their volume.
+  This closes the gap 1.16.0 named ("The erasure has no journal entry yet"). The journal is kept
+  with the profiles `rag` and `lifecycle` on one host and with `PAPAIA_BACKUP_DIR` set. An erasure
+  run before 1.17.0, or with the search server's tool `erase_personal_data`, is in no journal:
+  after restoring a restore point from before it, run `person erase` for that person again
+  (`docs/lifecycle.md`).
+- **The declaration of the workplace names its projects** (#1153): `person erase` expects the
+  category `projects` in the receipt from a workplace 0.7.0 pin on, and the record of processing
+  lists it, as it does the files that conversations produce.
+- **`addon uninstall --purge-data` deletes folders a container wrote as root** (#1129), such as the
+  `keys` folder of an add-on with `client_keys`, through a short-lived container. It ended with a
+  traceback, the volumes deleted and the add-on still registered. When the container cannot do it,
+  the command says so before anything is removed and names the `chown` that hands the folder over.
+  `addon forget`, which failed on such a folder after dropping the confirmed names of the add-on,
+  does the same; when a deletion fails, the name stays held and the command can be run again.
+- **`addon rollback --restore-data` takes `--identity=FILE|-`** (#1130), the key of a backup
+  recipient, and checks it before the add-on goes back a version. It asked for the option and
+  refused it as unknown.
+- **`addon install` checks the answers at a terminal** (#1133): one that is empty or does not fit the
+  `type` or `pattern` of its prompt is asked again with the hint. A prompt with `optional: true` may
+  stay empty, Enter takes a default as before, and Ctrl-D leaves a value open. With values still
+  open, also without a terminal, the command names them at the end instead of reporting a complete
+  installation; it still exits 0, and `addon start` refuses until they are set.
+- **The bundled proxy starts again after a switch from the security profile `kritis` back to
+  `standard`.** Its stored hosts still named the client certificate that only `kritis` mounted, so
+  nginx did not start, `papaia-ctl start` gave up, and the step that rewrites the hosts never
+  ran. `start` now mounts the certificates into the proxy once more while a stored host names
+  them, and recreates the proxy without them as soon as `npm-provision` has rewritten the hosts.
+  An installation that is stuck comes up with the next `papaia-ctl start`. A host made by hand
+  that names the certificates is not altered and keeps them mounted (#1136).
+- **Two installations on one host no longer share the containers and volumes of an add-on.**
+  `addon install` recorded the add-on's name as its Compose project in every environment, so
+  `addon start` in a second installation stopped the add-on of the first. In a named environment
+  (`setup --env=dev`) a new add-on now gets the project `papaia-dev-<name>`. An add-on that is
+  installed, or was uninstalled with its data kept, keeps its project, because its volumes carry
+  the name. When containers of the project, running or stopped, were started by another
+  installation, `addon start`, `stop`, `upgrade`, `rollback`, `uninstall` and a first `install`,
+  `restore` and `rollback` are refused before they change anything, and `start` and `stop` of the
+  stack leave the add-on out. A restore is also refused when the point holds the add-on under
+  another project than the one recorded now and a volume it would write exists. A first `install`
+  is also refused when the project has volumes already and the configuration has no settings of
+  the add-on; that includes an install after `addon uninstall` and `addon forget` while the
+  volumes exist. Two installations that share a project already do not separate by themselves: the
+  message names the entry in `deployment.yaml` to change, and the add-on then starts with empty
+  volumes. Not protected are shared volumes without a container of the other installation, a
+  `backup`, which archives the volumes of a shared project, and a distributed installation, which
+  makes none of these checks (#1132).
+- **A request for information or erasure names every add-on it did not ask.** `papaia-ctl person
+  export` and `person erase` left out an add-on whose manifest declares no stored personal data,
+  said nothing and ended `done`. Each such add-on is now listed as `not included` with the reason,
+  in the output and in `index.json`. When its manifest declares a person action or data in the
+  personal area all the same, the request ends `partial`, an erasure keeps the account, and the
+  audit log gets a row `not_asked`. This concerns papaia Flow, papaia Studio, papaia Assist and
+  papaia Data until a version of them declares its data: answer for them separately. Requests that
+  ended `done` before may lack them; check those. `addon install` warns about such a manifest
+  ([docs/person-requests.md](docs/person-requests.md#output-of-a-run),
+  [#1135](https://github.com/Fidonis/papaia/issues/1135)).
+- **`doctor` says which add-ons its audit checks cannot judge.** `doctor audit_outbox` passed with
+  "0 rows waiting" while an add-on held undelivered rows in its own database. The line now speaks of
+  the outboxes of the core and names the active add-ons it cannot see, and `doctor siem` warns
+  about a running add-on that has had an audit certificate for more than two hours and never had
+  an event stored. A backlog in an add-on that has delivered before is still not visible to the core
+  ([#1137](https://github.com/Fidonis/papaia/issues/1137)).
+- **A restore no longer leaves the platform closed for accounts the start gate erased again.** The
+  erasure check after a restore did not wait for the replay when papaia-lifecycle gave no status yet
+  or its first attempt failed. It waits now, at most 300 s, and looks again for two minutes after a
+  finding; it lifts the hold only after a check that found nothing. While the platform is held,
+  `restore` and `addon rollback --restore-data` end with a warning and exit code 3 instead of
+  success, and name `papaia-ctl person verify-erasures` as the first step. When
+  the hold cannot be set because papaia-lifecycle does not run, gives no answer or is too old, the
+  check tries again, says that the platform could not be held closed and names what to do; the
+  next clean run also removes a hold whose answer was lost
+  ([#1138](https://github.com/Fidonis/papaia/issues/1138)).
+- **The client `flow-cli` may ask for the scope `aud-flow`.** The realm sync created the public
+  client of Flow's command line without it, so a sign-in with the device flow that asked for the
+  audience `flow` got a token without `aud`. It assigns the scope while Flow is installed, as for
+  `flow-console`, and nothing else. This is the part of the core only: the command `flow` also has
+  to sign in with this client, which is up to papaia Flow (#1134).
+- **A pairing with `--roles` that takes the audience from a service account is named.** The
+  identity provider leaves a scope that maps roles out of the token of an account that holds none
+  of them, so a declared service account of the same audience gets no `aud` and the server
+  answers `401`. `papaia-ctl pairing approve` still approves and `papaia-ctl realm sync` still
+  runs, but both warn now, name the account and say how to give it the audience back: revoke the
+  pairing and sync. Tokens, scopes and roles are unchanged (#1131).
+
 ## [1.16.1] - 2026-12-30
 
 Release of suite 1.16.1: corrections of the core 1.16.0, with papaia-manager 1.14.1. The suite

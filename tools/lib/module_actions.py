@@ -21,8 +21,9 @@ restore does), and the stack is not started again.
 `recover-snapshot` marks them the same way after a VM or volume snapshot came back.
 
 The core modules with an erasure journal of their own (lib/core_journal.py) are entries of
-the same file under their name, with both actions; `start` runs those against their
-database before the core comes up.
+the same file under their name, with both actions, or with `erasure-replay` alone for the
+search server, which holds no authority of a person (REPLAY_ONLY); `start` runs them against
+their database before the core comes up.
 
 Without the `lifecycle` profile there is no journal at the target; what a due
 `erasure-replay` comes to then is decided in lib/erasure_targetless.py.
@@ -50,6 +51,8 @@ MARKER = "module-actions.pending"
 FORMAT = "papaia.module-actions-pending/1"
 # In the order they run: the deletions first, then the holder's own step.
 RESERVED = ("erasure-replay", "post-restore")
+# Core modules with nothing to withdraw after a restore: their journal alone is due.
+REPLAY_ONLY = frozenset({"knowledge-base"})
 # Reserved as well (contract generation 15), run only by `papaia-ctl person export|erase`
 # (lib/person.py), never by a restore and never by `addon run`.
 PERSON_ACTIONS = ("person-export", "person-erase", "transfer-ownership")
@@ -185,8 +188,8 @@ def mark(
     core: Sequence[str] = (),
 ) -> dict[str, list[str]]:
     """Record the reserved actions every active add-on of the restore declares (all of
-    them, or the ones in `addons` for a scoped restore), and both actions of every core
-    module in `core`. Returns {name: actions}.
+    them, or the ones in `addons` for a scoped restore), and those of every core module in
+    `core` (both, or `erasure-replay` alone, REPLAY_ONLY). Returns {name: actions}.
 
     Replaces an older pending file: the restore just wrote older data again, so every
     action is due once more, for every add-on of this restore. A scoped restore keeps the
@@ -229,7 +232,7 @@ def mark(
         actions = reserved_actions(manifest)
         if actions:
             modules[name] = actions
-    modules.update({name: list(RESERVED) for name in core})
+    modules.update({name: _core_actions(name) for name in core})
     _store(config_dir, {
         "format": FORMAT,
         "trigger": trigger,
@@ -241,8 +244,12 @@ def mark(
             if wanted is None or k in wanted or k in core}
 
 
+def _core_actions(name: str) -> list[str]:
+    return [a for a in RESERVED if a == "erasure-replay" or name not in REPLAY_ONLY]
+
+
 def mark_module(config_dir: Path, name: str, *, correlation_id: str) -> None:
-    """Record both actions of the core module `name` due outside a restore: its data came
+    """Record the actions of the core module `name` due outside a restore: its data came
     back, or ran on without its journal. What is due already keeps its trigger."""
     doc = load(config_dir) or {
         "format": FORMAT,
@@ -251,7 +258,7 @@ def mark_module(config_dir: Path, name: str, *, correlation_id: str) -> None:
         "restore_point": "journal",
         "modules": {},
     }
-    doc["modules"][name] = list(RESERVED)
+    doc["modules"][name] = _core_actions(name)
     _store(config_dir, _check(doc))
 
 

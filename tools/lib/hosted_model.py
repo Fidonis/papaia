@@ -49,10 +49,10 @@ whose allow list is exactly the hosts and ports of these entries, and a generate
 puts LiteLLM on an internal network of its own with papaia-egress as its HTTP(S) proxy.
 The plain-http hosts are the source's `http` targets, to which papaia-egress forwards one
 plain-HTTP request per connection instead of a tunnel.
-The exit and that network run on the controller. In a distributed installation a declared
-inference host is therefore a route only while LiteLLM runs on the controller node, whose
-bundle then carries the override (lib/topology.py); the hosted test model is not available
-there.
+In a distributed installation the exit and that network run on the node of the gateway:
+on the controller, or, for a gateway on another node, in a second papaia-egress there whose
+configuration holds the gateway's source and no other (lib/topology.py, docs/adr/0059).
+The hosted test model is not available there.
 
 In every installation the configuration may not carry a `credential_list` (a credential
 can bring its own `api_base` and key) nor set a proxy variable through
@@ -663,30 +663,19 @@ def _check_settings(config: object) -> None:
             )
 
 
-def _require_gateway_on_controller(config_dir: Path) -> None:
-    """A declared inference host in a distributed installation: papaia-egress and the
-    internal network the model gateway reaches it over are on the controller, so the
-    gateway must be too."""
-    from . import gateway_address, topology
+def _check_topology(config_dir: Path) -> None:
+    """A declared inference host needs a usable topology: it says which node runs the
+    exit the route leaves through."""
+    from . import topology
 
     if not topology.is_distributed(config_dir):
         return
     try:
-        topo = topology.load_config(config_dir)
+        topology.load_config(config_dir)
     except topology.TopologyError as exc:
         raise HostedModelError(
             f"a declared inference host: the topology of deployment.yaml is unusable: {exc}"
         ) from exc
-    gateway = gateway_address.active(_root_env(config_dir))
-    label = "agentgateway" if gateway == gateway_address.AGENTGATEWAY else "LiteLLM"
-    node = topo.node_of(gateway)
-    if node != topo.controller:
-        raise HostedModelError(
-            f"a declared inference host needs {label} on the controller node"
-            f" '{topo.controller}', where papaia-egress runs; this topology places it on node"
-            f" '{node}'. An inference host for a gateway on another node is not supported"
-            " (docs/model-gateway.md)"
-        )
 
 
 def guard(
@@ -752,7 +741,7 @@ def guard(
             " installation"
         )
     if trusted:
-        _require_gateway_on_controller(config_dir)
+        _check_topology(config_dir)
         _check_host_environment(config)
     for entry in trusted:
         _check_host_entry(entry, config_dir)

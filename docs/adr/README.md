@@ -72,7 +72,12 @@ See [`0000-template.md`](./0000-template.md).
 | [0051](./0051-offer-web-search-to-persons-through-a-server-of-the-core.md) | Offer web search to persons through a server of the core | Proposed | 2026-12-23 |
 | [0052](./0052-keep-the-memory-of-persons-and-the-company-in-a-core-service.md) | Keep the memory of persons and the company in a core service and add it at the gateway | Proposed | 2026-12-23 |
 | [0053](./0053-serve-the-consumers-from-agentgateway-and-keep-litellm-for-installations-that-have-it.md) | Serve the consumers from agentgateway, and keep LiteLLM for installations that have it | Proposed | 2026-12-27 |
+| [0054](./0054-let-the-operator-set-exact-egress-hosts-inside-a-frame-the-add-on-declares.md) | Let the operator set exact egress hosts inside a frame the add-on declares | Proposed | 2026-12-29 |
+| [0055](./0055-make-the-connection-registry-a-source-of-the-egress-proxy.md) | Make the connection registry a source of the egress proxy | Proposed | 2026-12-29 |
 | [0056](./0056-change-models-in-papaia-manager-and-keep-agentgateways-ui-read-only.md) | Change models in papaia-manager behind a role of its own, and keep agentgateway's UI read-only | Proposed | 2026-12-31 |
+| [0057](./0057-move-an-installation-to-agentgateway-at-its-upgrade-when-nothing-stays-behind.md) | Move an installation to agentgateway at its upgrade when nothing stays behind | Proposed | 2026-12-31 |
+| [0058](./0058-apply-the-erasure-journal-of-the-search-server-from-the-host.md) | Apply the erasure journal of the search server from the host | Proposed | 2026-12-31 |
+| [0059](./0059-run-a-second-exit-on-the-node-of-a-remote-model-gateway.md) | Run a second exit on the node of a model gateway away from the controller | Proposed | 2027-01-01 |
 | [0061](./0061-run-model-written-code-in-a-sandbox-without-privileges.md) | Run model-written code in a sandbox that needs no privilege | Proposed | 2026-12-31 |
 
 ## Reserved numbers

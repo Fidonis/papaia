@@ -336,6 +336,21 @@ def test_recover_snapshot_ends_with_the_exit_code_of_doctor(tmp_path):
     assert "doctor still reports a failure" in done.stderr
 
 
+def test_recover_snapshot_does_not_end_as_complete_after_an_unfinished_erasure_check(tmp_path):
+    stack = _stack_with_stub(tmp_path)
+    _rolled_back_vm(stack)
+    done, _calls = _run(
+        tmp_path, stack,
+        _start(tmp_path, stack)
+        + '_erasure_verify_after() { _ERASURE_PROBLEM="the erasure check did not finish"; }\n'
+        + "cmd_recover_snapshot",
+    )
+    assert done.returncode == 3, done.stderr + done.stdout
+    assert "OK: recover-snapshot complete" not in done.stdout
+    assert "the erasure check did not finish" in done.stderr
+    assert "papaia-ctl person verify-erasures" in done.stderr
+
+
 def test_recover_snapshot_takes_no_operator_key_and_no_unknown_option(tmp_path):
     stack = _stack_with_stub(tmp_path)
     done, calls = _run(tmp_path, stack, "cmd_recover_snapshot --identity=-")

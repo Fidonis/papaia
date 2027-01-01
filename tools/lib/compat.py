@@ -187,6 +187,16 @@ ADDON_API_GENERATIONS: dict[int, str] = {
         " carries its address"
         " (ADR 0026 addendum, docs/model-gateway.md)"
     ),
+    33: (
+        "`networks.egress.operator_hosts`: frames of the form `*.<suffix>` inside which the"
+        " operator names exact hosts for the add-on's allow list"
+        " (`security/egress-operator-hosts.yaml`, port 443; ADR 0054, docs/egress.md)"
+    ),
+    34: (
+        "`client_keys` for the tool server clients `mcp-paperless` and `mcp-espocrm`: with an"
+        " approved pairing to `papaia-prefs` the tool server exchanges a token it received for"
+        " one that reads the person's preferences (ADR 0046, docs/architecture.md)"
+    ),
 }
 
 # Manifest keys that need a core of at least this generation. A core below it
@@ -242,6 +252,9 @@ GENERATION_FEATURES: dict[str, int] = {
     "networks.audit": 29,
     # A core below 32 has no service of that name and gives the gateway no such alias.
     "networks.model-gateway": 32,
+    # A core below 33 refuses the field as unknown and stops the render of the exit, so no
+    # add-on has its allow list rendered until the add-on is removed.
+    "networks.egress.operator_hosts": 33,
 }
 
 INGRESS_AXIS = "integration.nginx"
@@ -1109,6 +1122,12 @@ def manifest_generation_features(manifest: dict) -> list[tuple[str, int]]:
     networks = manifest.get("networks")
     if isinstance(networks, dict) and networks.get("egress") is not None:
         used.append(("networks.egress", GENERATION_FEATURES["networks.egress"]))
+        declared = networks["egress"]
+        if isinstance(declared, dict) and "operator_hosts" in declared:
+            used.append((
+                "networks.egress.operator_hosts",
+                GENERATION_FEATURES["networks.egress.operator_hosts"],
+            ))
     integration = manifest.get("integration")
     if integration is not None and not isinstance(integration, dict):
         raise ValueError("integration: must be a mapping")

@@ -112,6 +112,9 @@ cmd_restore() {
         esac
     done < <(printf '%s\n' "$ids" | py_cli restore-resolve --restore-point="$point" \
         --identity=- | tr -d '\r')
+    # As the erasure check after the start leaves it (test_erasure_verify.py covers that).
+    [ ! -e "@DOCKER@/erasure-unfinished" ] \
+        || _ERASURE_PROBLEM="the erasure check did not finish"
 }
 # Takes away what it knows (every name without "left"), or fails as told by a marker file.
 cmd_stop() {
@@ -405,6 +408,22 @@ def test_a_failed_upgrade_goes_back_with_one_command_and_without_the_operator_ke
     deleted = [r for r in _audit(clone) if r["event"] == "rollback_key_deleted"]
     assert deleted[-1]["detail"]["reason"] == "rolled back"
     _no_secret_anywhere(clone, failed.stdout, failed.stderr, back.stdout, back.stderr)
+
+
+def test_a_rollback_does_not_end_as_complete_after_an_unfinished_erasure_check(clone):
+    """Doctor knows nothing of such a check, so the command has to say it itself (#1138)."""
+    _upgrade_and_fail(clone)
+    (clone["docker"] / "erasure-unfinished").touch()
+
+    back = _run(clone, "rollback", "-y")
+
+    assert back.returncode == 3, back.stdout + back.stderr
+    assert "OK: rollback complete" not in back.stdout
+    assert "the erasure check did not finish" in back.stderr
+    assert "papaia-ctl person verify-erasures" in back.stderr
+    # The rollback itself went through.
+    assert _head(clone) == _tag(clone, "1.10.0")
+    assert not us.read_lock(clone["config"]).active
 
 
 @pytest.mark.parametrize("addons, profiles, said", [

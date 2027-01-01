@@ -15,7 +15,9 @@ address, so an internal address cannot stand in for it). Inside a container two 
 - the trust. The edge's certificate is signed by the edge CA (`tls: internal`,
   lib/edge_pki.py), which the services did not trust. The override names the bundle of the
   platform CA and the edge CA (`certs/edge-trust.crt`) in the variable each service reads
-  its extra roots from.
+  its extra roots from. Most services take that file for all they trust, so with a public
+  issuer name the bundle also holds the public roots of the host: a certificate of a public
+  CA that the operator sets on the issuer's proxy host works too.
 
 Both are generated, as the other core overrides are, into `$PAPAIA_CONFIG_DIR/overrides/`
 by `setup` and `render`. They apply only to an installation with the bundled identity
@@ -48,7 +50,8 @@ BUNDLED_PROXY = "internal_nginx"
 BUNDLED_PROVIDER = "internal_keycloak"
 DIRECT_HOST = "host.docker.internal"
 
-# Service -> (its profile, the variable naming the roots it trusts besides the system's).
+# Service -> (its profile, the variable naming the roots it trusts). The chat adds them to its
+# own; most of the others trust that file alone.
 SERVICES: dict[str, tuple[str, str]] = {
     "librechat": ("librechat", "NODE_EXTRA_CA_CERTS"),
     "localai": ("localai", "SSL_CERT_FILE"),

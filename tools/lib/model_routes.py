@@ -65,6 +65,9 @@ FEATURES_KEY = "papaia_features"
 CONTEXT_KEY = "papaia_context"
 # Set by the render on a model an add-on brings that names a variable as its key.
 ADDON_KEY = "papaia_addon_model"
+# Set on a model of the operator's model file (lib/model_file.py): DATABASE_VAR may name it
+# too, and it then takes the lower of the two classes.
+FILE_KEY = "papaia_model_file"
 PROFILE = "litellm"
 AGENTGATEWAY_PROFILE = "agentgateway"
 DEFAULT_CLASS = "internal"
@@ -333,8 +336,10 @@ def _effective(
     """Model name -> the lowest class of every model a request to it can end at, for the
     models of the configuration (`own`: their classes) and the `declared` ones of LiteLLM's
     database. A fallback or group counts both ways between the two."""
-    classes = {**own, **{name: [value] for name, value in declared.items()}}
-    reached = reach(config, set(classes), declared)
+    classes = {name: list(values) for name, values in own.items()}
+    for name, value in declared.items():
+        classes.setdefault(name, []).append(value)
+    reached = reach(config, set(classes), [name for name in declared if name not in own])
     return {
         name: lowest(c for target in reached[name] for c in classes[target]) for name in classes
     }
@@ -400,12 +405,15 @@ def apply(config: dict, env: dict[str, str]) -> tuple[dict, list[str]]:
             reports.append(plain_http_warning(name, value))
             value = lowest((value, PLAIN_HTTP_CEILING))
         own.setdefault(name, []).append(value)
-    declared = database_routes(env, own)  # refused before anything is written
+    # Refused before anything is written.
+    declared = database_routes(env, set(own) - _filed(config))
     if declared and database_unread(env):
-        reports.append(
-            f"{DATABASE_VAR}: agentgateway does not read the models of LiteLLM's database, "
-            f"so no route is listed for {', '.join(sorted(declared))} "
-            "(docs/model-gateway.md#without-litellm)")
+        unlisted = sorted(set(declared) - set(own))
+        if unlisted:
+            reports.append(
+                f"{DATABASE_VAR}: agentgateway does not read the models of LiteLLM's database, "
+                f"so no route is listed for {', '.join(unlisted)} "
+                "(docs/model-gateway.md#without-litellm)")
         declared = {}
     if not own:
         return config, reports
@@ -416,6 +424,11 @@ def apply(config: dict, env: dict[str, str]) -> tuple[dict, list[str]]:
         info = entry.get("model_info")
         entry["model_info"] = {**(info or {}), CLASS_KEY: final[entry["model_name"]]}
     return config, reports
+
+
+def _filed(config: object) -> set[str]:
+    """The model names of a rendered configuration that the operator's model file brings."""
+    return {e["model_name"] for e in _entries(config) if _info(e).get(FILE_KEY) is True}
 
 
 def database_routes(env: dict[str, str], rendered: Iterable[str]) -> dict[str, str]:
@@ -455,7 +468,7 @@ def all_routes(config: object, env: dict[str, str]) -> dict[str, str]:
     the root `env` declares, sorted. A declared model receives no more than the routes of the
     configuration it can end at (fallbacks, groups, a wildcard entry matching its name)."""
     routes = routes_of(config)
-    declared = database_routes(env, routes)
+    declared = database_routes(env, set(routes) - _filed(config))
     if not declared or database_unread(env):
         return routes
     own: dict[str, list[str]] = {}

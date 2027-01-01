@@ -7,8 +7,10 @@ registers it with `private_key_jwt`. No module needs a realm admin token for tha
 - `flow-engine` and `flow-console` authenticate with `client-jwt` and exactly the keys of
   their files; a second run reports no change;
 - a declaration for a client of another owner, an unmanaged client or a client without
-  credentials is refused before any write; so is a key set with private members, more
-  than two keys, a symmetric key, a weak RSA key or a point not on P-256;
+  credentials is refused before any write;
+- a key file that is refused (private members, more than two keys, a symmetric or weak
+  key, a point not on P-256, no regular file, not readable, not well formed) is a warning:
+  its client counts as having no key, and the rest of the realm is applied;
 - a changed file is applied by the next sync or `realm keys apply <module>`, one audit
   row each; `--check` reports a missing file, a changed key and `client-secret` as fail;
 - no file under the configuration directory holds a realm admin token afterwards.
@@ -19,20 +21,31 @@ The same flows run against a real Keycloak in tests/test_realm_sync_client_keys_
 from __future__ import annotations
 
 import base64
+import copy
 import json
 import os
+import re
 import secrets
 import subprocess
 
 import pytest
 import yaml
 
+from lib import catalog
 from lib import client_keys as ck
 from lib import realm_sync as rs
 from lib import service_account_keys as sak
 from tests.realm_fake import FakeRealm
 from tests.test_ctl_standalone_commands import BASH, CTL, _call, _seeded, needs_bash
-from tests.test_realm_sync import DELEGATION, REGISTER, _flow, _run, _tree
+from tests.test_realm_sync import (
+    DELEGATION,
+    REGISTER,
+    _flow,
+    _pairings,
+    _paperless,
+    _run,
+    _tree,
+)
 
 ENGINE, CONSOLE = "flow-engine", "flow-console"
 
@@ -182,6 +195,16 @@ def test_a_declaration_outside_the_own_clients_is_refused(tmp_path, declarations
         _plan(_module(tmp_path, declarations))
 
 
+def _assert_refused(plan: rs.Plan, client_id: str, message: str) -> None:
+    """The client counts as having no key, and one warning says which file and why."""
+    spec = plan.clients[client_id]
+    assert spec.key_refused and spec.key_missing and spec.jwks == []
+    assert spec.authenticator == "client-jwt"
+    (warning,) = [w for w in plan.warnings if client_id in w]
+    assert re.search(message, warning), warning
+    assert "not used" in warning and f"{client_id} counts as having no key" in warning
+
+
 def _refused_file(tmp_path, keys, message, document=None):
     folder = tmp_path / "addons" / "papaia-flow"
     folder.mkdir(parents=True)
@@ -189,8 +212,7 @@ def _refused_file(tmp_path, keys, message, document=None):
     path.write_text(json.dumps(document if document is not None else {"keys": keys}))
     path.chmod(0o644)
     declarations = [{"client": ENGINE, "jwks_file": "engine.jwks.json"}]
-    with pytest.raises(rs.RealmSyncError, match=message):
-        _plan(_module(folder, declarations))
+    _assert_refused(_plan(_module(folder, declarations)), ENGINE, message)
 
 
 def test_a_key_set_with_a_private_member_is_refused(tmp_path):
@@ -257,34 +279,167 @@ def test_an_unsafe_key_file_is_refused(tmp_path):
     _write(folder, [ec_jwk()], "real.json")
     (folder / "engine.jwks.json").symlink_to(folder / "real.json")
     declarations = [{"client": ENGINE, "jwks_file": "engine.jwks.json"}]
-    with pytest.raises(rs.RealmSyncError, match="cannot be opened safely"):
-        _plan(_module(folder, declarations))
+
+    def refused(message: str) -> None:
+        _assert_refused(_plan(_module(folder, declarations)), ENGINE, message)
+
+    refused("cannot be opened safely")
     (folder / "engine.jwks.json").unlink()
     _write(folder, [ec_jwk()])
     (folder / "engine.jwks.json").chmod(0o666)
-    with pytest.raises(rs.RealmSyncError, match="writable by group or others"):
-        _plan(_module(folder, declarations))
+    refused("writable by group or others")
     (folder / "engine.jwks.json").chmod(0o644)
     folder.chmod(0o777)
     try:
-        with pytest.raises(rs.RealmSyncError, match="writable by group or others"):
-            _plan(_module(folder, declarations))
+        refused("writable by group or others")
     finally:
         folder.chmod(0o755)
     (folder / "engine.jwks.json").write_text("{not json")
-    with pytest.raises(rs.RealmSyncError, match="not a JWK set"):
-        _plan(_module(folder, declarations))
+    refused("not a JWK set")
+    (folder / "engine.jwks.json").unlink()
+    os.mkfifo(folder / "engine.jwks.json", 0o644)
+    refused("not a regular file")
 
 
-def test_a_refused_key_file_changes_nothing(keyed):
-    folder, _, _ = keyed
+# ─────────────────────────────────────────────────────────────────────────
+# a file that cannot be used: its client only, whatever the fault
+# ─────────────────────────────────────────────────────────────────────────
+
+CHAIN, DATA_UI = "papaia-data", "papaia-data-ui"
+KEY_FILES = {
+    ENGINE: ("papaia-flow", "engine.jwks.json"),
+    CONSOLE: ("papaia-flow", "console.jwks.json"),
+    CHAIN: ("papaia-data", "chain.jwks.json"),
+    DATA_UI: ("papaia-data", "ui.jwks.json"),
+}
+CHAIN_PAIRING = ("papaia-data", "mcp-paperless", ["r"], "confirmed")
+
+# fault -> (the bytes of the file, what the warning says about it)
+FILE_CONTENTS = {
+    "a private key": (
+        json.dumps({"keys": [{"kty": "EC", "d": "AAAA"}]}).encode(),
+        "private key member d",
+    ),
+    "not JSON": (b"{not json", "not valid JSON"),
+    "not UTF-8": (b"\xff\xfe\x00", "not valid JSON"),
+    "nested too deeply": (b"[" * 60000, "nested too deeply"),
+    "a key type that is a list": (b'{"keys": [{"kty": []}]}', "kty must be EC or RSA"),
+    "a key type that is an object": (b'{"keys": [{"kty": {}}]}', "kty must be EC or RSA"),
+    "an algorithm that is a list": (
+        b'{"keys": [{"kty": "EC", "use": "sig", "kid": "a", "alg": []}]}',
+        "alg must be a string",
+    ),
+    "too large": (b" " * (ck.MAX_FILE_BYTES + 1), "larger than"),
+}
+# fault -> what the warning says about it
+FILE_FAULTS = {
+    "a symbolic link": "cannot be opened safely",
+    "a named pipe": "not a regular file",
+    "a directory": "not a regular file",
+    "writable by others": "writable by group or others",
+    "not readable": "cannot be opened safely",
+    "an unforeseen error": "cannot be read",
+}
+
+
+def _break(monkeypatch, path, fault: str) -> str:
+    """Turn the key file at `path` bad; returns what the warning has to say."""
+    if fault in FILE_CONTENTS:
+        content, message = FILE_CONTENTS[fault]
+        path.write_bytes(content)
+        return message
+    message = FILE_FAULTS[fault]
+    if fault == "writable by others":
+        path.chmod(0o666)
+    elif fault == "not readable":
+        if os.geteuid() == 0:
+            pytest.skip("root reads every file")
+        path.chmod(0)
+    elif fault == "an unforeseen error":
+        real = ck.read_jwks
+
+        def read(folder, relative, label):
+            if folder / relative == path:
+                raise RuntimeError("unforeseen")
+            return real(folder, relative, label)
+
+        monkeypatch.setattr(ck, "read_jwks", read)
+    else:
+        target = path.with_name("elsewhere.json")
+        path.rename(target)
+        if fault == "a symbolic link":
+            path.symlink_to(target)
+        elif fault == "a named pipe":
+            os.mkfifo(path, 0o644)
+        else:
+            path.mkdir(mode=0o755)
+    return message
+
+
+def _data_module(folder) -> rs.Module:
+    entry = {"id": "data.api", "kind": "rest", "audience": "papaia-data", "identity": ["person"]}
+    module = rs.Module("papaia-data", [entry], {})
+    module.client_keys = [
+        {"client": client_id, "jwks_file": KEY_FILES[client_id][1]}
+        for client_id in (CHAIN, DATA_UI)
+    ]
+    module.folder = folder
+    return module
+
+
+def _two_add_ons(root, *pairings) -> rs.Plan:
+    """Flow and Data, each with two clients of its own, and the tool server of paperless."""
+    return rs.build_plan(
+        REGISTER,
+        [_module(root / "papaia-flow"), _data_module(root / "papaia-data"), _paperless()],
+        _pairings(*pairings),
+    )
+
+
+@pytest.mark.parametrize("target", [ENGINE, CHAIN])
+@pytest.mark.parametrize("fault", sorted([*FILE_CONTENTS, *FILE_FAULTS]))
+def test_a_file_that_cannot_be_used_leaves_its_client_without_a_key(
+    tmp_path, monkeypatch, target, fault
+):
+    """For a client that signs persons in and for one that only exchanges: the client keeps
+    no registered key, every other client keeps its keys, and the other changes of the same
+    run are applied."""
+    root = tmp_path / "addons"
+    jwks = {client_id: ec_jwk() for client_id in KEY_FILES}
+    for client_id, (module, name) in KEY_FILES.items():
+        _write(root / module, [jwks[client_id]], name)
+    realm = FakeRealm()
+    _run(realm, _two_add_ons(root, CHAIN_PAIRING))
+    assert _registered(realm, target) == [jwks[target]]
+    assert "aud-mcp-paperless" in realm.scope_names(CHAIN, "optional")
+
+    path = root / KEY_FILES[target][0] / KEY_FILES[target][1]
+    message = _break(monkeypatch, path, fault)
+    plan = _two_add_ons(root)
+    _assert_refused(plan, target, message)
+    drift = _run(realm, plan, apply=False)
+    assert target in {c.name for c in drift if c.operation == "rotate_client_key"}
+    _run(realm, plan)
+    client = realm.by_client_id(target)
+    assert not client["attributes"].get("jwks.string")
+    assert client["clientAuthenticatorType"] == "client-jwt"
+    for other in set(KEY_FILES) - {target}:
+        assert _registered(realm, other) == [jwks[other]]
+    assert "aud-mcp-paperless" not in realm.scope_names(CHAIN, "optional")
+    # `--check` stays a fail while the file is bad.
+    assert {c.name for c in _run(realm, plan, apply=False)} == {target}
+
+
+def test_a_client_that_is_new_with_a_refused_file_is_created_without_a_key(tmp_path):
+    folder = tmp_path / "addons" / "papaia-flow"
+    _write(folder, [dict(ec_jwk(), d="AAAA")])
+    _write(folder, [ec_jwk()], "console.jwks.json")
     realm = FakeRealm()
     _run(realm, _plan(_module(folder)))
-    writes = len(realm.writes)
-    _write(folder, [dict(ec_jwk(), d="AAAA")])
-    with pytest.raises(rs.RealmSyncError):
-        _plan(_module(folder))
-    assert len(realm.writes) == writes
+    engine = realm.by_client_id(ENGINE)
+    assert engine["clientAuthenticatorType"] == "client-jwt"
+    assert not engine["attributes"].get("jwks.string")
+    assert _registered(realm, CONSOLE)
 
 
 # ─────────────────────────────────────────────────────────────────────────
@@ -457,16 +612,125 @@ def test_keys_apply_refuses_a_module_without_declared_keys(tmp_path, connected, 
     assert rs.apply_keys(_tree(), config_dir, repo_root, "../x") == 2
 
 
-def test_a_refused_key_file_stops_the_sync_before_keycloak_is_contacted(
-    tmp_path, monkeypatch, capsys
-):
-    monkeypatch.setattr(rs.kcs, "_wait_for_keycloak", lambda *a, **k: pytest.fail("contacted"))
+def _add_data(config_dir, repo_root) -> None:
+    """A second add-on, Data, next to Flow in the installation of `_config`."""
+    data = repo_root / "papaia-data"
+    data.mkdir()
+    (data / "papaia-app.yaml").write_text(
+        yaml.safe_dump(
+            {
+                "name": "papaia-data",
+                "exposes": _data_module(data).exposes,
+                "client_keys": [{"client": CHAIN, "jwks_file": "chain.jwks.json"}],
+            }
+        )
+    )
+    deployment = config_dir / "deployment.yaml"
+    document = yaml.safe_load(deployment.read_text())
+    document["addons"].append({"name": "papaia-data", "path": str(data), "active": True})
+    deployment.write_text(yaml.safe_dump(document))
+
+
+@pytest.fixture
+def installed(tmp_path, connected, capsys):
+    """Flow and Data installed and synced: (configuration, repository, Flow's key folder)."""
     config_dir, repo_root = _config(tmp_path, DECLARED)
-    _write(config_dir / "addons" / "papaia-flow" / "keys", [ec_jwk(), ec_jwk(), ec_jwk()])
-    assert rs.sync(_tree(), config_dir, repo_root) == 2
-    assert rs.apply_keys(_tree(), config_dir, repo_root, "papaia-flow") == 2
-    assert "at most 2 keys" in capsys.readouterr().err
-    assert not rs.audit_path(config_dir).exists()
+    _add_data(config_dir, repo_root)
+    keys = config_dir / "addons" / "papaia-flow" / "keys"
+    _write(keys, [ec_jwk()])
+    _write(keys, [ec_jwk()], "console.jwks.json")
+    _write(config_dir / "addons" / "papaia-data", [ec_jwk()], "chain.jwks.json")
+    assert rs.sync(_tree(), config_dir, repo_root) == 0
+    capsys.readouterr()
+    return config_dir, repo_root, keys
+
+
+def test_the_sync_applies_the_rest_when_a_key_file_cannot_be_used(installed, connected, capsys):
+    config_dir, repo_root, keys = installed
+    rs.pairings_path(config_dir).parent.mkdir(exist_ok=True)
+    rs.pairings_path(config_dir).write_text(
+        yaml.safe_dump(
+            {
+                "format": "papaia.pairings/1",
+                "pairings": [
+                    {"client": ENGINE, "audience": "flow", "effects": ["x"], "state": "confirmed"}
+                ],
+            }
+        )
+    )
+    rs.pairings_path(config_dir).chmod(0o600)
+    new = ec_jwk()
+    _write(config_dir / "addons" / "papaia-data", [new], "chain.jwks.json")
+    _write(keys, [ec_jwk(), ec_jwk(), ec_jwk()])
+    assert rs.sync(_tree(), config_dir, repo_root, check=True) == 1
+    assert "key file keys/engine.jwks.json not used" in capsys.readouterr().out
+    assert rs.sync(_tree(), config_dir, repo_root) == 0
+    said = capsys.readouterr()
+    assert "at most 2 keys" in said.err and "flow-engine counts as having no key" in said.err
+    assert not connected.by_client_id(ENGINE)["attributes"].get("jwks.string")
+    assert _registered(connected, CONSOLE)
+    assert _registered(connected, CHAIN) == [new]
+    rows = [json.loads(r) for r in rs.audit_path(config_dir).read_text().splitlines()]
+    assert (ENGINE, "realm_sync.rotate_client_key") in {
+        (r["object_ref"]["id"], r["operation"]) for r in rows
+    }
+    # The catalog builds its approved callers from the same plan.
+    assert catalog.approved_callers(config_dir, repo_root)["flow"] == [ENGINE]
+    again = ec_jwk()
+    _write(keys, [again])
+    assert rs.sync(_tree(), config_dir, repo_root) == 0
+    assert _registered(connected, ENGINE) == [again]
+    assert rs.sync(_tree(), config_dir, repo_root, check=True) == 0
+
+
+def test_keys_apply_takes_the_keys_of_a_file_it_cannot_use(installed, connected, capsys):
+    config_dir, repo_root, keys = installed
+    new = ec_jwk()
+    _write(keys, [new], "console.jwks.json")
+    (keys / "engine.jwks.json").write_text('{"keys": [{"kty": []}]}')
+    assert rs.apply_keys(_tree(), config_dir, repo_root, "papaia-flow") == 1
+    said = capsys.readouterr()
+    assert "Client keys incomplete: the key file of flow-engine is not used" in said.err
+    assert "applied" not in said.out
+    assert not connected.by_client_id(ENGINE)["attributes"].get("jwks.string")
+    assert _registered(connected, CONSOLE) == [new]
+
+
+def test_keys_apply_of_one_add_on_goes_on_when_the_file_of_another_cannot_be_used(
+    installed, connected, capsys
+):
+    config_dir, repo_root, keys = installed
+    new = ec_jwk()
+    _write(keys, [new])
+    chain = copy.deepcopy(connected.by_client_id(CHAIN))
+    (config_dir / "addons" / "papaia-data" / "chain.jwks.json").write_text("[" * 60000)
+    assert rs.apply_keys(_tree(), config_dir, repo_root, "papaia-flow") == 0
+    assert "papaia-data counts as having no key" in capsys.readouterr().err
+    assert _registered(connected, ENGINE) == [new]
+    assert connected.by_client_id(CHAIN) == chain  # only its own add-on or `realm sync`
+
+
+def test_keys_apply_reaches_every_client_when_one_does_not_exist_yet(
+    installed, connected, capsys
+):
+    config_dir, repo_root, keys = installed
+    console = connected.by_client_id(CONSOLE)["id"]
+    del connected.clients[console]
+    (keys / "engine.jwks.json").write_text("not json")
+    assert rs.apply_keys(_tree(), config_dir, repo_root, "papaia-flow") == 1
+    assert "flow-console does not exist yet" in capsys.readouterr().err
+    assert not connected.by_client_id(ENGINE)["attributes"].get("jwks.string")
+
+
+def test_the_external_provider_lists_are_written_with_a_file_that_cannot_be_used(
+    installed, capsys
+):
+    config_dir, repo_root, keys = installed
+    (keys / "engine.jwks.json").write_text("not json")
+    tree = _tree()
+    tree[""]["AUTH_PROVIDER"] = "external_oidc"
+    assert rs.sync_external_allowlist(tree, config_dir, repo_root, check=False) == 0
+    assert "flow-engine counts as having no key" in capsys.readouterr().err
 
 
 def test_a_manifest_with_client_keys_but_no_exposes_is_loaded(tmp_path):
@@ -484,6 +748,10 @@ def test_a_manifest_with_client_keys_but_no_exposes_is_loaded(tmp_path):
 def test_the_jwks_check_is_usable_on_its_own():
     jwk = ec_jwk()
     assert ck.check_jwks({"keys": [jwk]}, "x") == [jwk]
+    for member in ("kty", "alg"):
+        for value in ([], {}, 1, [[]]):
+            with pytest.raises(ck.ClientKeyError, match=member):
+                ck.check_jwks({"keys": [dict(jwk, **{member: value})]}, "x")
 
 
 @needs_bash

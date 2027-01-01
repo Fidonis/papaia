@@ -399,9 +399,14 @@ are empty by default: the exit connects directly.
 
 The password of the proxy user is not a variable: it goes into
 `$PAPAIA_CONFIG_DIR/infra/egress/upstream-proxy-password` with mode 0600, which the render
-checks. The allow lists come from the add-on manifests (`networks.egress`), the protected
-hosts from `$PAPAIA_CONFIG_DIR/security/protected-hosts.yaml` and the internal ranges an
-add-on may reach from `$PAPAIA_CONFIG_DIR/security/egress-internal-targets.yaml`.
+checks. The allow lists come from the add-on manifests (`networks.egress`) and, inside a frame
+the manifest declares, the exact hosts in `$PAPAIA_CONFIG_DIR/security/egress-operator-hosts.yaml`;
+the protected hosts from `$PAPAIA_CONFIG_DIR/security/protected-hosts.yaml` and the internal
+ranges an add-on may reach from `$PAPAIA_CONFIG_DIR/security/egress-internal-targets.yaml`.
+
+One switch of the exit lives in `infra/connect/.env`: `CONNECT_M365_PERSONS=direct` puts
+`login.microsoftonline.com:443`, and nothing else, on the list of the connection registry. Only
+`papaia-ctl` reads it, not the registry ([egress.md](egress.md#the-connection-registry)).
 
 ## SQL uplink variable
 
@@ -450,7 +455,7 @@ Root `.env`, read by `papaia-ctl` when it renders LiteLLM's configuration
 | Variable | Purpose |
 |---|---|
 | `PAPAIA_MODEL_DATABASE_ROUTES` | Data classes of models registered in LiteLLM's admin interface, comma-separated `<model name>=<class>`, at most `internal`. Without an entry the gateway refuses the requests of virtual keys to such a model. Empty (default): none. Any other value stops the render ([data class of a route](./model-gateway.md#data-class-of-a-route)) |
-| `PAPAIA_MODEL_TRUSTED_ENDPOINTS` | Inference hosts of your own outside the stack, comma-separated `https://host[:port]`, or `http://address[:port]` for a private IP address of the LAN (RFC 1918, `fc00::/7`; such a route receives at most `internal`), at most eight. An entry of the LiteLLM overlay may route to them; their keys are `INFERENCE_HOST_<NAME>` in `$PAPAIA_CONFIG_DIR/ai/litellm/.env`. In a distributed installation only while LiteLLM runs on the controller node |
+| `PAPAIA_MODEL_TRUSTED_ENDPOINTS` | Inference hosts of your own outside the stack, comma-separated `https://host[:port]`, or `http://address[:port]` for a private IP address of the LAN (RFC 1918, `fc00::/7`; such a route receives at most `internal`), at most eight. An entry of the LiteLLM overlay may route to them; their keys are `INFERENCE_HOST_<NAME>` in `$PAPAIA_CONFIG_DIR/ai/litellm/.env`. In a distributed installation the route leaves from the node of the model gateway ([distributed](distributed.md#a-declared-inference-host)) |
 | `PAPAIA_MODEL_USAGE_RETENTION_DAYS` | Profile `agentgateway`: days its request log is kept, 1 to 3650. Empty (default): 90. Any other value stops the render ([usage and personal data](./model-gateway.md#usage-and-personal-data)) |
 
 ## Hosted test model variable

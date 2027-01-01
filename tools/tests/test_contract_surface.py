@@ -184,7 +184,15 @@ _SURFACE_CHANGED = (
 # Gen 32 (additive): `model-gateway`, the neutral name of the model gateway, in
 # `networks.attach` and `networks.isolated`, and PAPAIA_MODEL_GATEWAY_URL among the keys
 # the core owns (ADR 0026 addendum).
-ADDON_API_WINDOW = (1, 32)
+# Gen 33 (additive): `networks.egress.operator_hosts`, the frames inside which the operator sets
+# exact egress hosts of the add-on (lib/egress.py, ADR 0054). A core below 33 refuses the field
+# as unknown and stops the render of the exit, so it is in GENERATION_FEATURES.
+# Gen 34 (additive, no manifest key): `client_keys` may declare the key of the tool server
+# clients `mcp-paperless` and `mcp-espocrm`, which the realm sync then sets up to exchange a
+# received token for one that reads preferences (ADR 0046). The realm sync of a core below 34
+# refuses the whole run over such a declaration, so the add-on declares addon_api 34 and no
+# older generation, and the gate refuses it there.
+ADDON_API_WINDOW = (1, 34)
 
 # The binding meaning of every generation the core serves. Changing a line here is a
 # contract change, not a wording fix.
@@ -321,6 +329,16 @@ ADDON_API_GENERATIONS = {
         " carries its address"
         " (ADR 0026 addendum, docs/model-gateway.md)"
     ),
+    33: (
+        "`networks.egress.operator_hosts`: frames of the form `*.<suffix>` inside which the"
+        " operator names exact hosts for the add-on's allow list"
+        " (`security/egress-operator-hosts.yaml`, port 443; ADR 0054, docs/egress.md)"
+    ),
+    34: (
+        "`client_keys` for the tool server clients `mcp-paperless` and `mcp-espocrm`: with an"
+        " approved pairing to `papaia-prefs` the tool server exchanges a token it received for"
+        " one that reads the person's preferences (ADR 0046, docs/architecture.md)"
+    ),
 }
 
 # Manifest keys whose use requires a core of at least this generation.
@@ -349,6 +367,7 @@ GENERATION_FEATURES = {
     "module_members": 28,
     "networks.audit": 29,
     "networks.model-gateway": 32,
+    "networks.egress.operator_hosts": 33,
 }
 
 # The core services an add-on may put on one of its isolated networks (addon_api 16).
@@ -562,6 +581,9 @@ MANIFEST_KEYS = [
     "module_members",
     # Since addon_api 29: the network for the audit rows of a tool server (docs/audit.md).
     "networks.audit",
+    # Since addon_api 33: the frames inside which the operator sets exact egress hosts
+    # (docs/egress.md).
+    "networks.egress.operator_hosts",
 ]
 
 # Cross-service secret alias map -- the env-naming contract addon .env
@@ -671,7 +693,7 @@ def test_manifest_keys_are_declared():
     # No mechanical source for "keys the code reads" exists; this list is
     # the reviewed declaration. Touching manifest handling means touching
     # this file -- which is exactly the reminder it is here to produce.
-    assert len(MANIFEST_KEYS) == 35, _SURFACE_CHANGED
+    assert len(MANIFEST_KEYS) == 36, _SURFACE_CHANGED
 
 
 def test_every_manifest_key_of_the_contract_is_known_to_the_gate():

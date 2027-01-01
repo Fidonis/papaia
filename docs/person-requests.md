@@ -55,7 +55,7 @@ correlation id: the request id.
 | `rejected` | abgelehnt | — |
 | `running` | läuft | the run ends with `done` or `partial` |
 | `done` | erledigt | — |
-| `partial` | teilweise | file a new request after the failure is fixed. An add-on that is withheld ([architecture](architecture.md), "Names of the suite") is asked like any other, but an erasure ends here whatever it answered, and the account stays: bring the add-on to a release or confirm its files, then file a new request. An information request ends here when such an add-on declares no way to answer. The report names the add-on, the files and what to do |
+| `partial` | teilweise | file a new request after the failure is fixed. An add-on that is withheld ([architecture](architecture.md), "Names of the suite") is asked like any other, but an erasure ends here whatever it answered, and the account stays: bring the add-on to a release or confirm its files, then file a new request. An information request ends here when such an add-on declares no way to answer. The report names the add-on, the files and what to do. Both end here while an add-on that declares no stored personal data shows signs of holding some ([below](#output-of-a-run)); the account stays then as well |
 | (open after 7 days, confirmed after 24 hours) | abgelaufen | file a new request |
 
 1. **File.** `person export|erase` sends the request to `papaia-audit` through
@@ -132,6 +132,43 @@ contents of uploaded chat files with their text sections in the file search, the
 usage rows and the container logs of chat and gateway are listed as not included, with the
 reason ([what the core paths do not reach](#the-core-services)).
 
+**Add-ons without a declaration.** An active add-on that declares no personal data (no
+`exposes` entry with `storage.personal_data: true`) cannot be asked: nothing says which
+categories it would have to answer for. It is named as `not included  <add-on> (add-on)` with
+the reason, in the output and in `not_connected[]` of `index.json`:
+
+- When its manifest declares a person action (`person-export`, `person-erase`,
+  `transfer-ownership`) or data in the personal area (`personal_settings.data`), the request
+  ends `partial`, also when `storage` says `personal_data: false`. An erasure asks every other
+  part and does not delete the account. With the `lifecycle` profile the account is disabled;
+  without it the run does not touch the account. A `note` line says so, and one audit row per add-on
+  (`person.export` or `person.erase`, `error_code` `not_asked`) keeps it with the request.
+  `addon install` warns about such a manifest. What the add-on holds of the person has to be
+  answered or erased with the means of the add-on itself; a new request asks it once an
+  installed version declares its data.
+- Without such a sign the request can end `done`; check whether the add-on named holds data
+  of the person.
+
+**With papaia Flow, papaia Studio, papaia Assist or papaia Data** every erasure ends `partial` and
+the account stays, until a version of the add-on is installed that declares its data: the
+versions of these add-ons at the time of core 1.16.2 do not. Filing the request again does not
+change that. Until then:
+
+1. Run the erasure all the same: it erases in every other part.
+2. Erase the data of the person in each add-on named, with the means of that add-on. For an
+   information request, get the data there and hand it over with the archive.
+3. Without the `lifecycle` profile, disable the account in the identity provider by hand. Leave it
+   there and do not delete it: the next request needs the `sub`.
+4. Keep the output of the run with a note of what was erased in the add-on, when and by whom. The
+   platform has no place for that note yet.
+5. After a restore of a point from before step 2, erase in the add-on again: no erasure journal
+   holds what was erased by hand, and `person verify-erasures` does not name it.
+6. Once a version that declares its data is installed, file a new request. It asks the add-on and,
+   when every step succeeds, deletes the account (with the `lifecycle` profile).
+
+An add-on taken out with `addon remove` is not named, and its volumes stay: answer for it
+separately until `addon uninstall` deletes them.
+
 ## The core services
 
 Chat, model gateway, identity provider and the search server of the profile `rag` keep
@@ -144,7 +181,7 @@ a database. Each path runs where its service runs, through `docker exec`:
 | Chat (`core-chat`) | the chat accounts whose OIDC id is the `sub` (name, user name, mail, provider, times), conversations, messages, file records, presets, prompts, shared links, tags, tool calls, memories, balances and transactions | all of these, plus stored keys, plugin settings, tokens and sessions, then the accounts | a `mongosh` script in the chat database container. It creates a role and a login for this one call (read only for an export, find and remove for an erasure, on the chat's collections only), signs in with it and drops both before it ends. The password is made for the call and lives only in memory and on the script's standard input |
 | Model gateway (`model-gateway`) | the usage sum (`spend`) of every end user that is the `sub`, a chat account id of the person or her mail address | the end-user records of those end users | the gateway's management API inside its container: `GET /customer/info`, `POST /customer/delete`. The per-request spend-log rows and the daily sums are not reached; see "What the core paths do not reach" below |
 | Request log of agentgateway (`model-gateway`, profile `agentgateway`) | the rows under a pseudonym of her `sub`, a chat account id or her mail address, with every column (metadata only) | those rows, and again after a restore ([ledger of erasures](model-gateway.md#usage-and-personal-data)) | `psql` inside the database's container; the ids of the person become pseudonyms first and are passed on its standard input ([model gateway](model-gateway.md#usage-and-personal-data)). While the profile is off and the log exists, it is listed as not included; while `librechat` is off and the chat ran beside the log at some time, the rows under chat account ids are (`agentgateway-chat-ids`, in the erasure proof `not erased model-gateway/usage_rows_of_chat_ids`), unless the ids are still known from an unfinished erasure |
-| Knowledge base (`knowledge-base`, profile `rag`) | the person's own documents in the search server's collection `personal-<SHA-256 of sub>` (title, metadata, time added, the text put back together from its pieces) and the grants that name her as `user:<sub>` | that collection with its entry in the meta collection, and those grants (as `erase_personal_data` of qdrant-mcp-rbac 0.7.0 does). It reports them as erased only after the search server's store holds none of them any more, and fails otherwise | a script run with the search server's interpreter inside its container (`python -I`), which calls Qdrant directly with the api-key of that container's environment; the person is named on its standard input only. Documents of shared collections are not touched (below) |
+| Knowledge base (`knowledge-base`, profile `rag`; journal [of the search server](lifecycle.md#the-journal-of-the-search-server)) | the person's own documents in the search server's collection `personal-<SHA-256 of sub>` (title, metadata, time added, the text put back together from its pieces) and the grants that name her as `user:<sub>` | that collection with its entry in the meta collection, and those grants (as `erase_personal_data` of qdrant-mcp-rbac 0.7.0 does). It reports them as erased only after the search server's store holds none of them any more, and fails otherwise | a script run with the search server's interpreter inside its container (`python -I`), which calls Qdrant directly with the api-key of that container's environment; the person is named on its standard input only. Documents of shared collections are not touched (below) |
 | Identity provider (`identity`) | the account (user name, name, mail, attributes, state, creation), groups, realm roles, linked upstream identities, consents (no tokens), stored sign-in events (time, type, client, address) | the account, last | `papaia-lifecycle`'s command `person` as `svc-papaia-lifecycle`, the one account that may end sessions and delete persons; no other account gets these rights |
 
 Stored keys, plugin settings, tokens and sessions of the chat are sign-in material, not data
@@ -153,12 +190,14 @@ identity provider has no account there.
 
 **Order of an erasure.** First the account is disabled and its sessions and consents end
 (`person.identity_revoke`); then the transfers, the modules, the chat, the gateway and the
-knowledge base; the core writes the journal entries `core-chat` and `model-gateway`
-(`erase_subject`, `object_ref` `person_request:<request>`, the person as `subject_ref`
-only). The knowledge base has no journal source yet: its erasure is proven as `not
-journaled: a restore can bring it back`, and a `note` line says that a restore of Qdrant
-from before the erasure brings the documents back, so the erasure must be run again; the
-account is
+knowledge base; the core writes the journal entries `core-chat`, `model-gateway` and
+`knowledge-base` (`erase_subject`, `object_ref` `person_request:<request>`, the person as
+`subject_ref` only). `start` applies the journal of the knowledge base again after a restore
+([lifecycle.md](lifecycle.md#the-journal-of-the-search-server)). Where it does not now
+(profile `lifecycle` off since, or no `start` since the profile went on), a `note` line says
+so: a restore of Qdrant from before the erasure leaves the journal due, and `start` keeps the
+search server stopped while it cannot apply it. A distributed installation keeps no such
+journal; there the documents come back, and the line says that. The account is
 deleted last (`person.identity_delete`). The running `papaia-lifecycle` journals the
 deactivation and the deletion in `identity` from their admin events and keeps the
 tombstone. When any step before fails, the account is not deleted: it stays disabled, the
@@ -380,6 +419,9 @@ erasure journals record as gone is back. It only reads:
   deactivated that is enabled, a group it removed (`role_revoke` of `group:<id>`) that the
   account holds again. Persons are matched by the journal's `subject_ref` (HMAC under
   `security/erasure-hmac`), never by name or mail address;
+- the search server, once the journal `knowledge-base` has entries: documents, collections
+  and grants of an erased person that applying the journal again would remove, asked in the
+  running server. With the profile `rag` off it is not checked, and the output says so;
 - every active add-on that declares the reserved action `erasure-verify` (below). An add-on
   with a journal and without the action is listed as not checked.
 
@@ -398,19 +440,31 @@ findings; 2: the target, Keycloak or an add-on's check could not be read.
 
 **After `restore`, `rollback` and `recover-snapshot`** the check runs by itself once the
 stack is up, after `post-restore` and the erasure probe, and once the start gate has
-finished comparing (at most 300 s). It needs the `lifecycle` profile, which keeps the
-erasure journal. With findings it prints the next step and holds the core start gate closed
-(papaia-lifecycle keeps `startgate-hold.json` in its key volume; `doctor startgate` fails with
-`CORE-STARTGATE-ERASURE-HOLD`) until
+replayed the journal in Keycloak. It waits for that at most 300 s, also while
+`papaia-lifecycle` gives no status yet or tries a failed replay again; 15 s without a running
+container of it, or 90 s in which it cannot use the journal at the backup target, end the wait.
+It needs the `lifecycle` profile, which keeps the erasure journal. With findings it prints the
+next step and holds the core start gate closed (papaia-lifecycle keeps `startgate-hold.json` in
+its key volume; `doctor startgate` fails with `CORE-STARTGATE-ERASURE-HOLD`). Findings in
+Keycloak are looked at again up to four times in the next two minutes, since the start gate may
+erase the accounts only then; each result that differs is a run of its own in the audit trail.
+The hold stays until
 
-- the erasure is repeated (in Keycloak or with the add-on; the start gate has replayed the
-  journal only when its own state was older, as after a snapshot) and `person verify-erasures` runs clean; a run
-  by hand checks from the point in time of the run that set the hold, or
+- `person verify-erasures` runs clean. Run it first; what is still back then is erased again
+  (in Keycloak or with the add-on) before the next run. A run by hand checks from the point in
+  time of the run that set the hold, or
 - an administrator acknowledges with `--ack --reason=<text>`: one audit row
   `erasure_verify_acknowledged` with the reason.
 
-The command that ran the check still succeeds. `doctor state_epoch` shows the last run: `fail`
-while it holds the gate, `warn` for findings or parts not checked.
+**When the hold cannot be set** (`papaia-lifecycle` does not run, gives no answer or is too old
+to know the hold), the output says that the platform could not be held closed: users may get
+in. The check tries again with each further look. After that run `papaia-ctl start`, then
+`person verify-erasures`, which sets the hold while something is back and removes one whose
+answer was lost; until then keep users out with `papaia-ctl stop`.
+
+The command that ran the check does not end with 0 while the platform is held, could not be
+held, or the check did not finish, although its own work is done (`restore`: 3). `doctor
+state_epoch` shows the last run: `fail` while it holds the gate or could not, `warn` for findings or parts not checked.
 
 **The add-on side.** The reserved action `erasure-verify` runs as `docker compose run --rm -T`
 of the declared service, standard input closed, with `PAPAIA_ERASURE_SINCE` (ISO 8601 UTC,

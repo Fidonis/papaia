@@ -58,9 +58,40 @@ technischen Einzelheiten stehen in [Information and erasure without an account](
    oder Kerndienst fehlt (Auskunft) oder eine Übergabe, Löschung oder der Abgleich scheiterte
    (Löschung). Nach Behebung einen neuen Antrag stellen.
 
+   **Add-ons ohne Angabe.** Ein aktives Add-on, das in seinem Manifest keine Personendaten
+   angibt (`storage.personal_data: true` fehlt), kann nicht gefragt werden. Die Ausgabe und
+   `index.json` nennen es mit Grund („not included <Add-on> (add-on)“). Sieht man dem Manifest
+   an, dass es doch welche hält (Aktion `person-export`, `person-erase` oder
+   `transfer-ownership`, Daten im persönlichen Bereich), endet der Antrag „teilweise“, bei einer
+   Löschung wird das Konto nicht gelöscht (mit dem Profil `lifecycle` ist es deaktiviert, ohne
+   das Profil bleibt es unverändert), und das Audit-Log hält je Add-on eine Zeile
+   `not_asked` fest. Dann die Daten in diesem Add-on selbst beauskunften oder löschen; ein neuer
+   Antrag fragt es, sobald eine Version installiert ist, die ihre Daten angibt. Ohne solches
+   Anzeichen kann der Antrag „erledigt“ enden: selbst prüfen, ob das genannte Add-on Daten der
+   Person hält. Ein mit `addon remove` herausgenommenes Add-on wird nicht genannt; seine Volumes
+   bleiben bis `addon uninstall` und sind gesondert zu prüfen.
+
+   **Mit papaia Flow, papaia Studio, papaia Assist oder papaia Data** endet deshalb jede Löschung
+   „teilweise“, und das Konto bleibt, bis eine Version des Add-ons installiert ist, die ihre Daten
+   angibt; die Versionen zum Stand von Core 1.16.2 tun das nicht. Ein erneuter Antrag ändert daran
+   nichts. Bis dahin:
+
+   - Die Löschung trotzdem ausführen; sie löscht in allen übrigen Teilen.
+   - Die Daten der Person in jedem genannten Add-on mit dessen eigenen Mitteln löschen. Bei einer
+     Auskunft die Daten dort beschaffen und mit dem Archiv übergeben.
+   - Ohne das Profil `lifecycle` das Konto im Anmeldedienst von Hand deaktivieren, aber nicht
+     löschen: Der nächste Antrag braucht die Kennung.
+   - Zur Ausgabe des Laufs vermerken, was im Add-on wann und von wem gelöscht wurde. Die Plattform
+     hat dafür noch keinen Platz.
+   - Nach einer Wiederherstellung auf einen Stand vor dieser Löschung im Add-on erneut löschen:
+     Kein Löschjournal enthält sie, und `person verify-erasures` nennt sie nicht.
+   - Ist eine Version installiert, die ihre Daten angibt, einen neuen Antrag stellen. Er fragt das
+     Add-on und löscht, wenn alles gelingt, auch das Konto (mit dem Profil `lifecycle`).
+
    Reihenfolge einer Löschung: Zuerst wird das Konto deaktiviert, Sitzungen und
-   Einwilligungen enden. Dann folgen Übergaben, Module, Chat und Modell-Gateway mit je einem
-   Eintrag im Löschjournal (`core-chat`, `model-gateway`). Das Konto wird zuletzt gelöscht.
+   Einwilligungen enden. Dann folgen Übergaben, Module, Chat, Modell-Gateway und Suchserver, die
+   letzten drei mit je einem Eintrag im Löschjournal (`core-chat`, `model-gateway`,
+   `knowledge-base`). Das Konto wird zuletzt gelöscht.
    Scheitert vorher ein Schritt, bleibt das Konto deaktiviert und wird nicht gelöscht
    („disabled, not deleted“); die Kennung bleibt für einen neuen Antrag zugeordnet.
    Scheitert schon das Deaktivieren, wird nichts gelöscht und das Konto bleibt, wie es ist
@@ -211,9 +242,14 @@ gelöscht. Ebenso gelistet, mit Aufbewahrung:
   zusammengesetzter Text) und die Freigaben, die sie als `user:<sub>` nennen. Die Löschung
   entfernt die Sammlung samt Eintrag in der Meta-Sammlung und diese Freigaben, vor dem
   Löschen des Kontos; als gelöscht gemeldet wird das erst, wenn Qdrant davon nichts mehr
-  enthält. Sie steht noch nicht im Löschjournal: Wird Qdrant aus einer
-  Sicherung von vor der Löschung wiederhergestellt, sind die Dokumente wieder da, und die
-  Löschung muss erneut laufen. Die Ausgabe sagt das in einer `note`-Zeile.
+  enthält. Sie steht im Löschjournal `knowledge-base`: Nach `restore`, `rollback` und
+  `recover-snapshot` wendet `start` es erneut an
+  ([wiederherstellung.md](../wiederherstellung.md)). Wo das gerade nicht geschieht (Profil
+  `lifecycle` inzwischen aus, oder seit dem Einschalten kein `start`), sagt eine
+  `note`-Zeile das: Eine Wiederherstellung von vor der Löschung setzt das Journal auf fällig,
+  und `start` hält den Suchserver an, solange es sich nicht anwenden lässt. Eine verteilte
+  Installation führt dieses Journal nicht; dort kommen die Dokumente zurück, und die Zeile
+  sagt das.
 - Mit Profil `rag`: Dokumente geteilter Sammlungen, deren Freigabe die Person in
   `acl_users` nennt (`qdrant-shared`). Sie gehören zur Quelle, die der Ingester liest, und
   werden genannt, nicht gelöscht; die Freigabe endet mit dem Konto.

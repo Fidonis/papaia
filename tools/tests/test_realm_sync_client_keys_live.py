@@ -131,6 +131,31 @@ def test_rotation_refuses_the_old_key_within_60_seconds(realm):
     assert _sync(realm, apply=False) == []
 
 
+def test_a_file_that_cannot_be_used_refuses_the_registered_key_within_60_seconds(realm):
+    """The identity provider stops accepting the key once the file is refused; the sibling
+    client keeps signing in, and the repaired file brings the key back."""
+    _, folder, keys, jwks = realm
+    key = keys.new("engine-file")
+    _write(folder, [key])
+    _sync(realm)
+    assert _signed(ENGINE, keys, "engine-file", key) == 200
+    (folder / "engine.jwks.json").write_text('{"keys": [{"kty": []}]}')
+    started = time.monotonic()
+    assert [c.operation for c in _sync(realm)] == ["rotate_client_key"]
+    while _signed(ENGINE, keys, "engine-file", key) == 200:
+        assert time.monotonic() - started <= 60, "key still accepted after 60 s"
+        time.sleep(2)
+    assert _client(ENGINE)["clientAuthenticatorType"] == "client-jwt"
+    status, _ = _request(ENGINE, {"client_secret": "a-guessed-secret"})
+    assert status in (400, 401)
+    assert _signed(CONSOLE, keys, "console", jwks[CONSOLE]) == 200
+    assert [c.name for c in _sync(realm, apply=False)] == [ENGINE]
+    _write(folder, [key])
+    _sync(realm)
+    assert _signed(ENGINE, keys, "engine-file", key) == 200
+    assert _sync(realm, apply=False) == []
+
+
 def test_a_manual_key_change_fails_the_check_and_is_repaired(realm):
     client = _client(CONSOLE)
     client["attributes"]["jwks.string"] = json.dumps({"keys": []})

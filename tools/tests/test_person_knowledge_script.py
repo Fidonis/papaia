@@ -77,6 +77,8 @@ class Qdrant:
 
     def handle(self, method: str, path: str, body: dict) -> tuple[int, object]:
         parts = [unquote(p) for p in urlparse(path).path.strip("/").split("/")]
+        if parts == ["collections"]:
+            return 200, {"collections": [{"name": n} for n in self.collections]}
         name = parts[1] if len(parts) > 1 else ""
         points = self.collections.get(name)
         if parts[2:] == ["exists"]:
@@ -100,10 +102,14 @@ class Qdrant:
             start = int(body.get("offset") or 0)
             page = found[start:start + self.page]
             following = start + self.page if start + self.page < len(found) else None
-            return 200, {"points": [{"id": i, "payload": p} for i, p in enumerate(page)],
+            # The id of a point stays while the point is there.
+            return 200, {"points": [{"id": id(p), "payload": p} for p in page],
                          "next_page_offset": following}
         if parts[2:] == ["points", "delete"]:
-            self.collections[name] = [p for p in points if not _matches(p, flt)]
+            ids = set(body.get("points") or [])
+            self.collections[name] = [
+                p for p in points
+                if not (id(p) in ids if "points" in body else _matches(p, flt))]
             return 200, {"status": "completed"}
         return 400, None
 
