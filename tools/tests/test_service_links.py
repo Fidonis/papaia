@@ -542,3 +542,17 @@ def test_a_compose_file_whose_services_cannot_be_determined_leaves_out_that_link
     assert "add-on 'paperless' does not link to 'papaia-flow'" in err
     assert "cannot be determined" in err and "cannot be worked out" not in err
     assert not gen_override.link_override_path(config_dir, "paperless", "papaia-flow").exists()
+
+
+def test_an_operator_offer_file_with_a_merge_tag_does_not_stop_the_late_joins(tmp_path):
+    """A file of the operator under the name of an offer override, with `!reset`, is read like
+    any Compose file: the link the grant made still joins the running component."""
+    config_dir = _world(tmp_path)
+    _generate(config_dir)
+    folder = config_dir / "overrides" / "addons"
+    (folder / "docker-compose.papaia-flow-offer-other.override.yml").write_text(
+        "services:\n  provider-link:\n    ports: !reset []\n"
+    )
+    docker = _Docker({"provider-link": ["papaia_default"]}, {LINK: {}})
+    joins = gen_override.late_joins(config_dir, "papaia-flow", "papaia-flow", docker)
+    assert joins == [{"service": "provider-link", "network": LINK, "target": "paperless"}]

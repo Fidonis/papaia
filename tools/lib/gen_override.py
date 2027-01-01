@@ -396,7 +396,7 @@ def _receiver_networks(
     """The internal networks with a name that `service` of the add-on joins, resolved,
     without the app network and the egress network."""
     try:
-        doc = yaml.safe_load((addon_path / "docker-compose.yml").read_text("utf-8")) or {}
+        doc = _compose_document(addon_path / "docker-compose.yml")
     except (OSError, yaml.YAMLError):
         return []
     body = (doc.get("services") or {}).get(service)
@@ -465,7 +465,7 @@ def _front_services(name: str, addon_path: Path) -> list[str]:
     compose = addon_path / "docker-compose.yml"
     if not compose.is_file():
         return []
-    doc = yaml.safe_load(compose.read_text(encoding="utf-8")) or {}
+    doc = _compose_document(compose)
     present = set((doc.get("services") or {}).keys())
     return [s for s in paperless_gate.FRONT_SERVICES.get(name, ()) if s in present]
 
@@ -854,7 +854,7 @@ def _service_links(config_dir, repo_root, addon_azp, envtree, module_tls, pki, r
                     dns = module_tls.server_names(
                         manifest.get("pki"), addon, f"{addon}: pki", addon=True,
                         context=pki.request_context(
-                            addon, path, config_dir, repo_root, earlier_only=True
+                            addon, path, config_dir, repo_root, by_precedence=True
                         ),
                     ).get(service, ())
                 except (module_tls.ModuleTlsError, pki.PkiError) as exc:
@@ -1167,7 +1167,7 @@ def paired_server_networks(
     if not wanted or addon_path is None:
         return {}
     try:
-        doc = yaml.safe_load((addon_path / "docker-compose.yml").read_text("utf-8")) or {}
+        doc = _compose_document(addon_path / "docker-compose.yml")
     except (OSError, UnicodeDecodeError, yaml.YAMLError):
         return {}
     declared = doc.get("networks") if isinstance(doc, dict) else None
@@ -1346,7 +1346,7 @@ def external_networks(override_path: Path) -> list[str]:
     networks don't exist yet (the addon isn't running)."""
     if not override_path.is_file():
         return []
-    doc = yaml.safe_load(override_path.read_text(encoding="utf-8")) or {}
+    doc = _compose_document(override_path)
     return [
         name
         for name, cfg in (doc.get("networks") or {}).items()
@@ -1361,7 +1361,7 @@ def attached_services(override_path: Path) -> list[str]:
     without a `start` of the core."""
     if not override_path.is_file():
         return []
-    doc = yaml.safe_load(override_path.read_text(encoding="utf-8")) or {}
+    doc = _compose_document(override_path)
     services = doc.get("services") if isinstance(doc, dict) else None
     if not isinstance(services, dict):
         return []
@@ -1371,7 +1371,7 @@ def attached_services(override_path: Path) -> list[str]:
 def is_optional_docking(override_path: Path) -> bool:
     """Whether an offer override carries only optional entries (addon_api 22)."""
     try:
-        doc = yaml.safe_load(override_path.read_text(encoding="utf-8"))
+        doc = _compose_document(override_path)
     except (OSError, yaml.YAMLError):
         return False
     return isinstance(doc, dict) and doc.get(DOCKING_KEY) == DOCKING_OPTIONAL
@@ -1384,7 +1384,7 @@ def _service_networks(addon_path: Path, service: str) -> list[str]:
     compose = addon_path / "docker-compose.yml"
     if not compose.is_file():
         return ["default"]
-    doc = yaml.safe_load(compose.read_text(encoding="utf-8")) or {}
+    doc = _compose_document(compose)
     networks = ((doc.get("services") or {}).get(service) or {}).get("networks")
     if isinstance(networks, dict):
         return list(networks) or ["default"]
@@ -1517,7 +1517,7 @@ LOGGING = {"driver": "json-file", "options": {"max-size": "10m", "max-file": "5"
 
 def _addon_services(addon_path: Path) -> list[str]:
     try:
-        document = yaml.safe_load((addon_path / "docker-compose.yml").read_text("utf-8"))
+        document = _compose_document(addon_path / "docker-compose.yml")
     except (OSError, yaml.YAMLError):
         return []
     services = (document or {}).get("services") if isinstance(document, dict) else None
@@ -1734,7 +1734,7 @@ def late_joins(
         target = offer_target(path, name) or linked_target(path, name)
         if target is None:
             continue
-        doc = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
+        doc = _compose_document(path)
         networks = external_networks(path)
         # As usable_addon_override_files: `up` takes this file whole or not at all, so a
         # service is named only once every network of the file exists.
@@ -2076,7 +2076,7 @@ def generate_image_mirror_override(config_dir: Path, repo_root: Path, mirror: st
         path = config_dir / "overrides" / name
         if not path.is_file():
             continue
-        doc = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
+        doc = _compose_document(path)
         for service, body in (doc.get("services") or {}).items():
             if isinstance(body, dict) and isinstance(body.get("image"), str):
                 chosen[service] = body["image"].removeprefix(mirror)
@@ -2122,7 +2122,7 @@ def addon_image_mirror_override(
         if isinstance(body.get("image"), str)
     }
     for path in overrides:
-        doc = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
+        doc = _compose_document(path)
         for service, body in (doc.get("services") or {}).items():
             if service in defined and isinstance(body, dict) and isinstance(body.get("image"), str):
                 chosen[service] = body["image"]
