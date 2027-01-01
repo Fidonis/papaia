@@ -390,6 +390,13 @@ def test_the_gateways_node_gets_an_exit_of_its_own_for_a_declared_host(tmp_path:
     assert egress.SERVICE in manifest(inst, "edge")["compose_services"]
     assert egress.SERVICE in override(inst, "edge")["services"]
     assert egress.SERVICE not in override(inst, "internal").get("services", {})
+    # The two meet on an internal network of their own, the exit under the source's name.
+    document = override(inst, "edge")
+    wired = document["services"][egress.SERVICE]["networks"]
+    [shared] = [name for name, body in wired.items() if body.get("aliases")]
+    assert wired[shared]["aliases"] == [egress.alias(hosted_model.AGENTGATEWAY_SOURCE)]
+    assert shared in document["services"]["agentgateway"]["networks"]
+    assert document["networks"][shared]["internal"] is True
     assert _missing(inst, "edge", egress.PROFILE) == []
     assert _missing(inst, "edge") == []
     assert (bundle(inst, "edge") / "certs/trust/ca-bundle.pem").is_file()
