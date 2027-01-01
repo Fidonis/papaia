@@ -221,8 +221,10 @@ def test_what_becomes_of_a_delegation_from_before_the_question(realm):
 
     rs.reconcile(api.call, _plan(asking=True), apply=True)
     status, said = _token(grant_type="refresh_token", refresh_token=held["refresh_token"])
-    # Keycloak 26.7.0 wants the stored consent at each renewal, and there is none.
+    # Keycloak 26.7.0 wants the stored consent at each renewal, and there is none. Add-ons tell
+    # this end from a fault of the setup by the sentence, so a new wording has to show here.
     assert (status, said["error"]) == (400, "invalid_scope"), said
+    assert said["error_description"] == "Client no longer has requested consent from user"
 
     # A new one, with the question, is renewed as ever.
     new = _delegation(_Browser(password), "login consent", SCOPE)
