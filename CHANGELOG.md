@@ -12,6 +12,23 @@ based on merged pull requests; this file mirrors the published releases.
 
 <!-- Updated automatically by release-drafter as PRs are merged to `main`. -->
 
+### Upgrade notes
+
+- **The upgrade from 1.16 can move the model gateway from LiteLLM to agentgateway, also without a
+  terminal,** for example when it is started from the management panel. It does so when LiteLLM
+  holds nothing agentgateway would leave behind (see "Changed"). To stay on LiteLLM on one host,
+  run `papaia-ctl setup --model-gateway=litellm` before the upgrade. On a distributed
+  installation, run the upgrade on a terminal and answer no.
+- **Chat routes rated `special` or `professional_secret` gather nothing for the company or a team
+  any more** (#1023). A request of the chat names no data class and counts as the class of its
+  route. A person's own memory learns as before; `docs/memory.md` says what it takes to gather
+  from the chat there.
+- **An upgrade from 1.16 does not ask about the pairings of the new suite.** Its closing report
+  lists the open ones and names the command that confirms them.
+- **An upgrade from 1.16.1 or earlier checks the new images of an add-on only in the add-on's
+  stage.** Where that stage refuses an image the bill of materials does not list and you trust it,
+  continue with `papaia-ctl upgrade --resume --accept-unlisted-images=<add-on>`.
+
 ### Added
 
 - **Exact egress hosts set by the operator** (add-on contract generation 33). An add-on that
@@ -29,6 +46,135 @@ based on merged pull requests; this file mirrors the published releases.
   (ADR 0055); the pinned image does not, so the registry connects as before. The next
   start recreates the registry and the proxy to join the new network, and a
   `PAPAIA_SUBNET_POOL` takes one more block (`docs/egress.md`, "The connection registry").
+- **Prices per model** (#1108). An entry of `overlay/ai/model-gateway/models.yaml` takes
+  `price: {input, output}` per one million tokens. Both gateways record the cost of each request
+  with it, and costs set in the overlay of LiteLLM's configuration are carried over to
+  agentgateway. A model without a price is told apart from a price of 0.
+  `papaia-ctl settings set models.currency EUR` labels the amounts (default USD; no conversion).
+- **Checked model changes for papaia-manager** (#1107, #1108, ADR 0056). The core checks and
+  writes them with `model-config-show`, `-check`, `-apply`, `-approve`, `-reject` and `-revert`:
+  they change `models.yaml`, the default models and a provider key after the checks of the render,
+  with an audit row per object. While `approvals.four_eyes` is on, another person approves a
+  change. A stored key is used only for the server it serves already, and a server address that
+  points into the installation is refused unless it is one of the stack's model servers. The new
+  realm role `agentgateway-editor` says who may change models on the page Models of
+  papaia-manager, which needs papaia-manager 1.15.0. It is part of no composite role,
+  `papaia-admin` included, and the next `start` adds it to a running realm; agentgateway's
+  read-only UI says where models are changed and with which role.
+- **`PAPAIA_DEFAULT_STRUCTURED_MODEL`** names a model of its own for `papaia-structured`; without
+  it the alias follows `PAPAIA_DEFAULT_MODEL` as before.
+- **`papaia-ctl model-gateway migrate-report --write`** puts the models (with their prices) and
+  keys that can be taken over into `models.yaml` and `keys.yaml`; `--declare-servers` also
+  declares servers outside the installation. The report names teams and routes too. A model taken
+  over is named in `PAPAIA_MODEL_DATABASE_ROUTES` until it is deleted in LiteLLM (#1088).
+- **`upgrade` asks about the pairings a new suite brings** (#1122). It shows the pairings of the
+  target that nobody has decided on, read and write marked, and asks once (default: no); a yes is
+  written before the target starts, so no further `start` is needed. `--approve-pairings=<sha256>`
+  does the same without a terminal, also with `--resume`, and the sha256 of another list is refused
+  before anything changes. `-y` never confirms: the closing report then names what stays open with
+  the command. `--dry-run` lists the pairings, and `doctor pairings` warns while pairings of the
+  installed suite are not recorded. The question comes with upgrades started from 1.17.0.
+- **A distributed installation restores encrypted restore points** (#1091).
+  `papaia-ctl restore --identity=FILE|-` opens the point on the controller and sends each node its
+  data through the connection, without a decrypted copy of an archive on a node or the controller,
+  also after an abort. A missing or wrong key ends the run before the first change
+  (`docs/distributed.md`).
+- **The memory database has a schema version and forward-only migrations** (#1022). The schema job
+  applies what a database lacks in one transaction. `papaia-memory` refuses to start on a database
+  newer than its image, and `person export` and `person erase` of it refuse too; the way back is
+  the restore point from before the upgrade.
+- **The manager's pages are in the platform catalog** (#1074), so that modules can link to its
+  pages for modules, user accounts (bundled Keycloak only) and the audit log, while the profile
+  `manager` is on and has an https address. The module switcher shows the manager to
+  `manager-admin`, `papaia-admin`, `papaia-auditor`, `papaia-confirm` and `memory-editor` only.
+- **`addon forget` removes the service of a module from papaia-connect** (#1095). For a module
+  with service accounts, the registry removes what it holds for the service (the accounts of its
+  service accounts, bindings and mandates) after a dry run and the confirmation.
+- **`addon check` refuses a personal area that shares its audience with tools for services**
+  (#1092, ADR 0045). Install, start, upgrade and rollback refuse it too, with the text of the realm
+  sync, before anything is written. With an external identity provider it is only a warning.
+- **A tool server can read the signed-in person's preferences** (#718, ADR 0046, add-on contract
+  generation 34). The naming register marks the resource clients `mcp-paperless` and `mcp-espocrm`
+  as preferences readers. With the approved pairing of such a client with `papaia-prefs` (effect
+  `r`), the profile `me` on, the server installed and the add-on's public key declared in
+  `client_keys`, the realm sync lets the client exchange a token it received for one that reads the
+  person's preferences. Without these the client stays bearer-only, and an installation without
+  such a pairing is not changed. An add-on that declares the key of one of these clients lists
+  `requires.addon_api: [34]`. To use it, with an add-on version that declares its key, run
+  `papaia-ctl pairing approve --client=mcp-paperless --audience=papaia-prefs --effects=r` (or for
+  `mcp-espocrm`), then `papaia-ctl start`.
+
+### Changed
+
+- **The upgrade from 1.16 moves an installation from LiteLLM to agentgateway** (#1088, ADR 0057)
+  when LiteLLM holds nothing agentgateway would leave behind: on a terminal after one question
+  (default yes), without a terminal right away. What would stay behind is named, such as models in
+  LiteLLM's database, keys, budgets, rate limits, teams and routes, and only a yes moves then.
+  A LiteLLM named on purpose and a reverse proxy of your own without the confirmation that no
+  forward to the gateway is left also keep LiteLLM unless the answer is yes, and a LiteLLM that
+  does not answer stays. An installation that comes from before 1.16 keeps the answer it gave to
+  the question of 1.16.0. agentgateway has no budgets, shows no usage history of LiteLLM's,
+  generates no images and serves no Ollama API. On one host LiteLLM keeps running beside
+  agentgateway until `papaia-ctl setup --enable-litellm=false`; on a distributed installation it
+  stops with the move and its own address goes away. `papaia-ctl setup --model-gateway=litellm`,
+  then `start`, switches back.
+- **A model address in `models.yaml` with a `?` or `#` and nothing after it is refused too**
+  (#1108), like one with a query or a fragment: the render stops and names the model. Take such a
+  sign out before the upgrade.
+- **LiteLLM 1.116.0 (was 1.115.1)** and **Firecrawl 2.11.995 (was 2.11.991).** LiteLLM 1.116.0
+  takes the total a provider names in its answer as the cost of a request. While a model has an
+  input or output price, the render sets
+  `litellm_settings.custom_pricing_overrides_provider_returned_cost`, so that price keeps
+  counting.
+- **Nothing is gathered for the company or a team from conversations of the class `special` or
+  `professional_secret`** (#1023). A request that names no class, as of the chat, counts as the
+  class of its route. A person's own memory learns as before.
+- **Learning for a person's memory follows the gateway's checks and the class a request names**
+  (#1149, #1165, `docs/memory.md`).
+- **Earlier answers are left out in two more cases** (#1025). While a person has their memory
+  switched off, the gateway takes out of earlier answers what they repeat from that person's
+  entries. While `papaia-memory` does not answer, the model asked in a request of a person gets a
+  note in place of each earlier answer if it is not rated, or if it is rated below `confidential`
+  and another conversation model is rated higher. The chat keeps the conversation, and after the
+  outage the answers go to the model again.
+- **A statement that only adds a clause to a waiting one** is put to the model once more, alone, so
+  that the two can be counted together (#1027).
+- **A `client_keys` file that cannot be used counts as no key for its client** (#1170).
+  `realm sync` and `realm keys apply` name the client and the reason, remove the keys registered
+  for that client and apply the other files. `realm sync --check` reports a fail, and
+  `realm keys apply` exits 1 while a file of the named module cannot be used.
+- **The erasure probe of a restore and the journal list of `rollback` count journal entries from
+  the start of the backup of the restore point** (#1168).
+
+### Fixed
+
+- **`upgrade --accept-unlisted-images` also accepts the images of the add-on version `--addon-path`
+  moves to** (#1113). Stage 0 checks the images of every add-on the run moves, old and new version,
+  with `--dry-run` too: an image that would be refused stops the upgrade before anything is
+  changed, and `addon rollback` can still go back to the running version. `upgrade --resume` takes
+  the option now, for a stage that refuses a new image; the stage then also confirms the files of a
+  module no bill of materials lists instead of putting it in place withheld. An upgrade started
+  from 1.16.1 or earlier does not check the new version in stage 0 yet.
+- **`upgrade` no longer hangs at "Fetching release tags..."** (#1114). The fetch asks no question
+  (no `git` prompt, SSH in batch mode unless `GIT_SSH_COMMAND`, `GIT_SSH` or `core.sshCommand` is
+  set, no terminal), ends after 60 seconds, names why it failed and goes on with the tags of the
+  checkout. An upgrade started from 1.16.1 or earlier does not do this yet.
+- **A request to forget looks a second time** (#1024) for the same matter, over all entries and
+  open suggestions of the person. An open suggestion it finds is dropped; for an entry, Mein
+  Bereich asks whether to drop it, and that question ends when the entry does.
+- **A restore no longer brings an erased person's own documents back into the search server**
+  (#1090, ADR 0058). `person erase` enters what it removes there in the erasure journal
+  `knowledge-base`, and `start` applies it again after `restore`, `rollback` and
+  `recover-snapshot`, before `qdrant-mcp` serves; `person verify-erasures` asks the search server
+  too. `restore --no-restart` stops the search server and `qdrant` before it writes their volume.
+  This closes the gap 1.16.0 named ("The erasure has no journal entry yet"). The journal is kept
+  with the profiles `rag` and `lifecycle` on one host and with `PAPAIA_BACKUP_DIR` set. An erasure
+  run before 1.17.0, or with the search server's tool `erase_personal_data`, is in no journal:
+  after restoring a restore point from before it, run `person erase` for that person again
+  (`docs/lifecycle.md`).
+- **The declaration of the workplace names its projects** (#1153): `person erase` expects the
+  category `projects` in the receipt from a workplace 0.7.0 pin on, and the record of processing
+  lists it, as it does the files that conversations produce.
 
 ## [1.16.1] - 2026-12-30
 
