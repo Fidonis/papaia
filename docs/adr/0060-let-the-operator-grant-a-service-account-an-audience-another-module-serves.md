@@ -63,9 +63,11 @@ removes the grants' effect instead of breaking the sync.
 What may be granted, checked when a grant is recorded and again by every realm sync. A grant
 that fails the second check, or whose account or audience is gone, is inactive: the sync
 names it in its output and assigns nothing for it. A row whose account is no longer
-registered (its add-on was upgraded to a version without the account, a platform account was
-renamed) is kept as inactive, as one whose audience is gone is, so the sync and `revoke`
-still run and the uninstall removes it.
+registered is kept as inactive, as one whose audience is gone is, so the sync and `revoke`
+still run: this is what happens to a platform account that is renamed. An add-on's upgrade
+or rollback does not leave such rows for its own accounts: it removes the rows of accounts the
+new version no longer declares, except revoked ones (see Confirmation); the uninstall removes
+every row of the add-on.
 
 - the account is a registered service account (platform register or installation register);
 - the audience is registered, is served by an installed module or a core profile, and its
@@ -73,6 +75,11 @@ still run and the uninstall removes it.
 - the audience exchanges no tokens, is not paired by the sync itself (`papaia-audit`), has no
   path of its own for accounts (the reading accounts of `mcp-qdrant`; `papaia-people`, which
   `addon members allow` confirms), is not person-only and is not a control-plane audience;
+- an audience served by the core (a module of a core profile) is grantable only if it is
+  named in a short list in the code (`CORE_GRANTABLE_AUDIENCES`: `papaia-connect`,
+  `papaia-prefs`); every other audience of the core is refused, also one a later release
+  gives `service`, until somebody decides to add it. The audience of an installed add-on needs
+  no entry;
 - the effects are letters of `rwdx` that the operations of the audience's entries declare
   (`read`: `r`, `write`: `w`, `delete`: `d`, `check`: `x`). An operation with the effect
   `send` cannot be released through a pairing either, so it is not grantable.
@@ -80,8 +87,10 @@ still run and the uninstall removes it.
 Which audiences this makes grantable with the entries the core ships today: `papaia-connect`
 (`r`, `w`, `d`) and `papaia-prefs` (`r`); an add-on's audience with `service` in `identity`
 once it is installed. `papaia-manager-api` (`w`, `put_document`) lists `service` too, but it
-is the control plane of the platform and is never granted: the only `CONTROL_PLANE_AUDIENCES`
-entry. Its callers come from the manager's own list (`security/manager-api/`), which the core
+is the control plane of the platform and is refused with a message of its own: the only
+`CONTROL_PLANE_AUDIENCES` entry. `mcp-firecrawl` (`service` only) is the tool server of a core
+profile without a module and no use of a grant exists today, so it is not on the list; it has
+no offer the grant could check either. Its callers come from the manager's own list (`security/manager-api/`), which the core
 writes from its own pairings. Should another audience of that kind appear, it is added
 to that list; a routine confirmation is not enough for a route that changes the platform.
 
@@ -97,10 +106,13 @@ that asked while `approvals.four_eyes` is off; a self-approval counts again only
 setting is off.
 
 `revoke` revokes a grant in any state and keeps its row as `revoked`. A revoked row grants
-nothing and is remembered for (account, audience): an add-on that asks for it again at an
-upgrade does not bring it back, because the confirmation of its names decides nothing about a
-grant the operator revoked; only `service-grant approve` grants it again. The uninstall of
-the add-on removes the row. `list` shows all rows.
+nothing and is remembered for the add-on and the audience, not for the account's name: an
+add-on that asks for that audience again at an upgrade or rollback, under the same or another
+account name, is not granted it, because the confirmation of its names decides nothing about a
+grant the operator revoked; only `service-grant approve`, with its own hash confirmation and
+second person for a write, grants it again. An upgrade or rollback keeps revoked rows; the
+uninstall of the add-on removes them (a fresh install then shows the request anew). `list`
+shows all rows.
 
 Every recording, approval, narrowing (fewer effects, as with a pairing), revocation, removal
 and refused attempt is one `papaia.audit/1` row, event `exchange_right_changed`, kind
@@ -158,12 +170,13 @@ start` makes all of it effective now.
   not revoke: a revoked row stays revoked (see Confirmation) and the command says so.
 - What cannot be recorded is found before anything is: a request for more effects than the
   recorded grant holds (for example `r` to `rw`) stops the command with the names of the new
-  version not recorded, so that the next run asks again after the grant is revoked. Requests
-  are checked first and recorded after.
+  version not recorded. After the operator revoked the grant the command goes through, records
+  nothing for that request (the grant is revoked) and names the `service-grant approve` that
+  grants the wider effects. Requests are checked first and recorded after.
 - Such a grant counts only while the manifest of the add-on still names the audience. An
   upgrade or rollback to a version that no longer declares the account removes that
-  account's grants; an uninstall removes those of the add-on's accounts and those to the
-  audiences it serves.
+  account's grants, revoked ones excepted; an uninstall removes those of the add-on's
+  accounts and module and those to the audiences it serves.
 
 ### Where this differs from ADR 0049
 

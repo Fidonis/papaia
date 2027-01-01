@@ -1441,6 +1441,9 @@ class ServiceGrant:
     # The operator revoked it. The row stays, so that a later request of an add-on does not
     # bring it back: only `service-grant approve` does. It grants nothing.
     revoked: bool = False
+    # The add-on whose account asked for it, where one did: a revocation binds to it and the
+    # audience, whatever the account is called later.
+    module: str | None = None
 
     @property
     def writes(self) -> bool:
@@ -1464,6 +1467,11 @@ def service_grants_path(config_dir: Path) -> Path:
 # the callers of the manager's routes are listed by the manager's own path
 # (lib/addon_azp.py, OWN_FOLDERS).
 CONTROL_PLANE_AUDIENCES = frozenset({"papaia-manager-api"})
+# The audiences served by the core itself that a service account may be granted: the
+# registry, which add-ons use for their accounts' connections, and the preference store.
+# Any other audience of the core is refused, also one a later release adds with `service`;
+# an audience of an installed add-on needs no entry here.
+CORE_GRANTABLE_AUDIENCES = frozenset({"papaia-connect", "papaia-prefs"})
 _GRANT_ACCOUNT_RE = re.compile(r"\A[a-z][a-z0-9]*(-[a-z0-9]+)*\Z")
 
 
@@ -1501,8 +1509,13 @@ def parse_service_grants(doc: object, register: Register) -> list[ServiceGrant]:
         label = f"{label_file}: grant {index + 1}"
         if not isinstance(row, dict):
             raise RealmSyncError(f"{label}: must be a mapping")
-        _exact_keys({k: v for k, v in row.items() if k not in _PAIRING_PERSONS},
+        _exact_keys({k: v for k, v in row.items() if k not in (*_PAIRING_PERSONS, "module")},
                     frozenset({"account", "audience", "effects", "state"}), label)
+        module = row.get("module")
+        if module is not None and not (
+            isinstance(module, str) and len(module) <= 64 and _GRANT_ACCOUNT_RE.match(module)
+        ):
+            raise RealmSyncError(f"{label}: module is not a module name")
         persons = {k: _pairing_person(row.get(k), f"{label}: {k}") for k in _PAIRING_PERSONS}
         # An account that is gone (its add-on was upgraded to a version without it, a
         # platform account was renamed) keeps its row inactive, as a vanished audience does;
@@ -1538,7 +1551,7 @@ def parse_service_grants(doc: object, register: Register) -> list[ServiceGrant]:
         grant = ServiceGrant(
             account, audience, tuple(e for e in EFFECTS if e in effects),
             row["state"] == "confirmed", persons["requested_by"], persons["confirmed_by"],
-            row["state"] == "revoked",
+            row["state"] == "revoked", module,
         )
         if grant.confirmed and grant.writes and (
             grant.requested_by is None or grant.confirmed_by is None
@@ -2258,6 +2271,14 @@ def _granted_only(register: Register, account: Account, audience: str) -> bool:
     return own is None or own.namespace != row.namespace
 
 
+def core_audience_refusal(served_by: str | None, audience: str) -> str | None:
+    """Why an audience served by a module of the core is not granted: only those named in
+    CORE_GRANTABLE_AUDIENCES are. None for the audience of an add-on."""
+    if served_by in CORE_OWNERS and audience not in CORE_GRANTABLE_AUDIENCES:
+        return f"{audience} is an audience of the core that is not on the list of grantable ones"
+    return None
+
+
 def offered_effects(entry: dict) -> set[str]:
     """The effect letters the operations of an `exposes` entry declare and a client can be
     released for (OPERATION_LETTERS)."""
@@ -2875,6 +2896,7 @@ def build_plan(
     identities: dict[str, set[str]] = {}
     # The effect letters the declared operations of each installed audience carry.
     offered: dict[str, set[str]] = {}
+    served_by: dict[str, str] = {}
     accounts: list[Account] = []
     notes: list[str] = []
     product_clients = register.product_clients()
@@ -2947,6 +2969,7 @@ def build_plan(
                         paperless_modules.add(module.name)
                     identities.setdefault(audience, set()).update(identity or ())
                     offered.setdefault(audience, set()).update(offered_effects(entry))
+                    served_by.setdefault(audience, module.name)
                     if audience in product_clients:
                         manage(audience, module.name)
                     person_only = audience in PERSON_ONLY_AUDIENCES or entry.get("kind") == "me"
@@ -3166,6 +3189,10 @@ def build_plan(
         elif grant.audience in held_audiences:
             why = "not assigned while its add-on differs from its confirmed names"
         elif (refusal := grantable_audience_refusal(register, grant.audience)) is not None:
+            why = f"not assigned: {refusal}"
+        elif (refusal := core_audience_refusal(
+            served_by.get(grant.audience), grant.audience
+        )) is not None:
             why = f"not assigned: {refusal}"
         elif "service" not in identities.get(grant.audience, set()):
             why = f"not assigned: {grant.audience} offers no service identity"

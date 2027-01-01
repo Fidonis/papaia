@@ -64,6 +64,7 @@ class Request:
     account: str
     audience: str
     effects: tuple[str, ...]
+    addon: str  # the add-on whose account asks
     module: str  # what serves the audience
     declared: tuple[str, ...]  # the effects its operations declare
 
@@ -146,6 +147,9 @@ def refusal(
     found = offered.get(audience)
     if found is None:
         return f"no installed module serves {audience}, so nothing says what it offers"
+    reason = rs.core_audience_refusal(found.module, audience)
+    if reason:
+        return reason
     if "service" not in found.identity:
         return f"{audience} admits persons only; its entry does not list service"
     if not effects or any(e not in rs.EFFECTS for e in effects):
@@ -212,6 +216,8 @@ def _row(grant: rs.ServiceGrant) -> dict:
         row["requested_by"] = grant.requested_by
     if grant.confirmed_by:
         row["confirmed_by"] = grant.confirmed_by
+    if grant.module:
+        row["module"] = grant.module
     return row
 
 
@@ -244,6 +250,7 @@ def decide(
     effects: tuple[str, ...] | None,
     *,
     person: str,
+    module: str | None = None,
 ) -> str:
     """Record or approve one grant; returns "confirmed" or "waiting" (a write grant that now
     needs a second person; with approvals.four_eyes off the person who asked confirms it).
@@ -259,13 +266,15 @@ def decide(
         if index is None:
             if effects is None:
                 raise GrantError(f"{account} -> {audience} is not recorded; name its --effects")
-            existing = rs.ServiceGrant(account, audience, _letters(effects), False)
+            existing = rs.ServiceGrant(account, audience, _letters(effects), False,
+                                       module=module)
         else:
             existing = current[index]
             if existing.revoked:
                 # Granted again only by this decision: a fresh request.
                 existing = rs.ServiceGrant(
-                    account, audience, _letters(effects) if effects else existing.effects, False
+                    account, audience, _letters(effects) if effects else existing.effects, False,
+                    module=existing.module or module,
                 )
             elif effects is not None and _letters(effects) != existing.effects:
                 if not set(effects) < set(existing.effects):
@@ -334,23 +343,32 @@ def revoke(config_dir: Path, register: rs.Register, account: str, audience: str,
             raise GrantError(f"{account} -> {audience} is not recorded"
                              if index is None else f"{account} -> {audience} is revoked")
         updated = list(current)
-        updated[index] = replace(current[index], confirmed=False, revoked=True)
+        row = register.installed.get((account, "service-account"))
+        updated[index] = replace(current[index], confirmed=False, revoked=True,
+                                 module=current[index].module or (row.owner if row else None))
         with pa._audit(config_dir, person, place) as audit:
             _store(config_dir, register, updated, place)
             audit.write(pa._change(_gid(account, audience), "revoke", KIND), "allowed",
                         host=True)
 
 
-def forget(config_dir: Path, accounts: set[str], audiences: set[str]) -> list[str]:
+def forget(config_dir: Path, accounts: set[str], audiences: set[str],
+           modules: set[str] = frozenset(), *, keep_revoked: bool = False) -> list[str]:
     """Remove the grants of an add-on that is being uninstalled: those of its own accounts and
-    those to the audiences it serves, so none of them applies to another add-on later.
-    Returns what was removed."""
+    of its module and those to the audiences it serves, so none of them applies to another
+    add-on later. With `keep_revoked` (an upgrade or rollback dropping an account) revoked
+    rows stay: the operator's revocation is remembered for the add-on and the audience, whatever
+    its accounts are called. Returns what was removed."""
     if not rs.service_grants_path(config_dir).exists():
         return []
     register = rs.reading_register(config_dir)
     with pa._locked(config_dir) as place:
         current = _load(config_dir, register, place)
-        gone = [g for g in current if g.account in accounts or g.audience in audiences]
+        gone = [
+            g for g in current
+            if (g.account in accounts or g.audience in audiences or g.module in modules)
+            and not (keep_revoked and g.revoked)
+        ]
         if not gone:
             return []
         with pa._audit(config_dir, None, place) as audit:
@@ -382,7 +400,8 @@ def requests(register: rs.Register, offered: dict[str, Offer], accounts) -> list
             if found is not None and found.namespace == row.namespace:
                 continue
             if refusal(register, offered, account["id"], audience, letters) is None:
-                asked.append(Request(account["id"], audience, letters, offered[audience].module,
+                asked.append(Request(account["id"], audience, letters, row.owner,
+                                     offered[audience].module,
                                      _letters(offered[audience].effects)))
     return asked
 
@@ -405,7 +424,8 @@ def precheck_requests(config_dir: Path, asked: list[Request]) -> None:
                 f"service grant {request.account} -> {request.audience} is recorded with the "
                 f"effects {_text(found.effects)}, the add-on now asks for "
                 f"{_text(request.effects)}; revoke the grant first ('papaia-ctl service-grant "
-                "revoke'), then confirm the names again"
+                "revoke'), run this again, then grant the wider effects with 'papaia-ctl "
+                "service-grant approve'"
             )
 
 
@@ -421,11 +441,14 @@ def record_requests(
     precheck_requests(config_dir, asked)
     register = rs.reading_register(config_dir)
     offered = offers(config_dir, repo_root, register)
-    recorded = {(g.account, g.audience): g for g in _load(config_dir, register)}
+    rows = _load(config_dir, register)
+    recorded = {(g.account, g.audience): g for g in rows}
+    # A revocation binds to the add-on and the audience, not to the account's name.
+    revoked = {(g.module, g.audience) for g in rows if g.revoked and g.module}
     lines, todo = [], []
     for request in asked:
         found = recorded.get((request.account, request.audience))
-        if found is not None and found.revoked:
+        if (found is not None and found.revoked) or (request.addon, request.audience) in revoked:
             lines.append(
                 f"service grant {request.account} -> {request.audience} was revoked and is not "
                 "granted again by this confirmation; 'papaia-ctl service-grant approve "
@@ -437,7 +460,7 @@ def record_requests(
             todo.append(request)
     for request in todo:
         outcome = decide(config_dir, register, offered, request.account, request.audience,
-                         request.effects, person=person)
+                         request.effects, person=person, module=request.addon)
         if outcome == "waiting":
             lines.append(
                 f"service grant {request.account} -> {request.audience} "

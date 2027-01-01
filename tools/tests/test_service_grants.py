@@ -873,3 +873,84 @@ def test_the_names_show_what_serves_the_audience_and_what_it_declares(asking, ca
     assert "svc-acme-sync -> papaia-connect (r); papaia-connect is served by papaia-connect" in err
     assert "which declares rwd" in err
     assert "does not cover" not in err and "The confirmation covers the account's" in err
+
+
+# ── a revocation binds to the add-on and the audience, not to the account's name ─
+
+
+def test_a_revoked_grant_is_not_brought_back_by_the_same_add_on_under_another_account(
+    asking, capsys
+):
+    _ask(asking, CONNECT)
+    assert cli_addon.cmd_addon_install(_args(asking, accept_names=_hash(asking, capsys))) == 0
+    _revoke(asking)
+    asking["v2"] = _acme(asking["tmp"] / "v2" / "acme", "1.1.0")
+    _ask({"acme": asking["v2"]}, CONNECT)
+    _rename_account(asking["v2"], "svc-acme-sync", "svc-acme-other")
+    capsys.readouterr()
+    _confirmed_upgrade(asking, capsys)
+    assert "was revoked and is not granted again" in capsys.readouterr().out
+    # The revoked row stays through the upgrade; nothing is recorded for the new name.
+    assert _states(asking) == [("svc-acme-sync", CONNECT, "revoked")]
+    counted, _ = rs.counted_service_grants(asking["config"], rs.layered_register(asking["config"]))
+    assert counted == []
+    # An uninstall forgets it; installing again shows the request anew.
+    assert cli_addon.cmd_addon_uninstall(_args(asking, purge_data=False)) == 0
+    assert _states(asking) == []
+
+
+# ── approving a revoked grant is a new decision ─────────────────────────────
+
+
+def test_approving_after_a_revocation_needs_the_hash_confirmation(host, capsys, monkeypatch):
+    _decide(host, "svc-flow-events", PAPERLESS, ("r",))
+    service_grants.revoke(host["config"], host["register"], "svc-flow-events", PAPERLESS,
+                          person="host:anna")
+    assert service_grants.cmd_approve(_command(host)) == 4
+    digest = next(w for w in capsys.readouterr().err.split() if w.startswith("sha256:"))
+    assert _states_of(host["config"]) == [("svc-flow-events", PAPERLESS, "revoked")]
+    assert service_grants.cmd_approve(_command(host, accept_grant=digest)) == 0
+    assert _states_of(host["config"]) == [("svc-flow-events", PAPERLESS, "confirmed")]
+
+
+def test_approving_a_revoked_write_grant_needs_a_second_person(host, monkeypatch):
+    monkeypatch.setattr(rs, "self_approval_allowed", lambda _dir: False)
+    _decide(host, "svc-flow-events", PAPERLESS, ("r", "w"))
+    _decide(host, "svc-flow-events", PAPERLESS, None, person="host:bert")
+    service_grants.revoke(host["config"], host["register"], "svc-flow-events", PAPERLESS,
+                          person="host:bert")
+    assert _decide(host, "svc-flow-events", PAPERLESS, None, person="host:anna") == "waiting"
+    assert _states_of(host["config"]) == [("svc-flow-events", PAPERLESS, "pending")]
+    with pytest.raises(service_grants.GrantError, match="second person"):
+        _decide(host, "svc-flow-events", PAPERLESS, None, person="host:anna")
+    assert _decide(host, "svc-flow-events", PAPERLESS, None, person="host:bert") == "confirmed"
+
+
+# ── the core's audiences are granted by a list, not by what they offer ──────
+
+
+def test_an_audience_of_the_core_that_is_not_on_the_list_is_refused():
+    register = REGISTER
+    assert "papaia-memory" in register.audiences
+    offered = {
+        "papaia-memory": service_grants.Offer(
+            "papaia-memory", "papaia-memory", frozenset({"person", "service"}), frozenset({"r"})
+        ),
+        CONNECT: service_grants.Offer(
+            CONNECT, CONNECT, frozenset({"person", "service"}), frozenset({"r"})
+        ),
+    }
+    why = service_grants.refusal(register, offered, "svc-flow-events", "papaia-memory", ("r",))
+    assert why and "not on the list of grantable ones" in why
+    assert service_grants.refusal(register, offered, "svc-flow-events", CONNECT, ("r",)) is None
+    # The realm sync refuses it as well, for a row a hand wrote.
+    memory = rs.Module("papaia-memory", [{
+        "id": "memory.api", "kind": "rest", "audience": "papaia-memory",
+        "identity": ["person", "service"],
+        "operations": [{"name": "get", "effect": "read"}],
+    }], {})
+    grants = _grants(register, ("svc-flow-events", "papaia-memory", "r", "confirmed"))
+    plan = _plan(register, [_flow_module(), memory], grants)
+    assert plan.service_grants == {}
+    assert _scopes(plan, "svc-flow-events") == set()
+    assert any("not on the list of grantable ones" in n for n in plan.notes)

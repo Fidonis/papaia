@@ -1309,8 +1309,11 @@ while the setting is on.
 A revocation (row kept as `revoked`) takes effect with the next `realm sync` (`start` runs it);
 a token the account holds stays valid for up to the access-token lifetime (240 s). The
 catalog is not rendered again by a command run as root; `papaia-ctl start` makes everything
-effective now. A revoked grant is not brought back by an add-on's request at an upgrade, only
-by `service-grant approve`; an upgrade or rollback without the account drops its grants.
+effective now. A revoked grant is not brought back by an add-on's request at an upgrade or rollback, under
+the same or another account name (the revocation binds to the add-on and the audience), only by
+`service-grant approve`; an upgrade or rollback without the account drops its other grants and
+keeps the revoked rows, the uninstall removes all. An audience served by the core is grantable
+only if it is on a short list in the code (`papaia-connect`, `papaia-prefs`).
 
 `papaia-ctl doctor` checks that every pairing of the installed suite is recorded. A grant has no
 list in the signed bill of materials to compare with, so `doctor` shows none;

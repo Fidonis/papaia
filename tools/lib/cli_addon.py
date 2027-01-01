@@ -1220,7 +1220,7 @@ def _record_grants(
         gone = before - {a["id"] for a in o.accounts}
         if gone:
             try:
-                service_grants.forget(config_dir, gone, set())
+                service_grants.forget(config_dir, gone, set(), keep_revoked=True)
             except (pairing_approval.PairingError, realm_sync.RealmSyncError, OSError) as exc:
                 raise addon_names.NamesError(f"service grants cannot be removed: {exc}") from None
     if confirmation is None or not names.required or not names.requests:
@@ -3006,7 +3006,7 @@ def cmd_addon_uninstall(args: argparse.Namespace) -> int:
             row.name for row in realm_sync.reading_register(config_dir).installed_of(name)
             if row.kind == "service-account"
         }
-        service_grants.forget(config_dir, held_accounts, audiences)
+        service_grants.forget(config_dir, held_accounts, audiences, {name})
     except (pairing_approval.PairingError, realm_sync.RealmSyncError, OSError) as exc:
         print(f"ERROR: addon '{name}': its service grants cannot be removed: {exc}. "
               "Nothing was uninstalled.", file=sys.stderr)
