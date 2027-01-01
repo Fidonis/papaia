@@ -70,7 +70,8 @@ The model that learns is the one behind `papaia-structured`, the default model u
 overlay names another. A message goes to it only while its route is rated at least as high as
 the route the person chose and as the class the request names (`x-papaia-data-class`): with a
 cloud default, neither a conversation with a local model rated higher nor one that names a
-higher class teaches anything.
+higher class teaches anything. A message is handed on only when the platform halt and the
+class check of the gateway let its request pass.
 
 ### Knowledge that comes about by itself
 

@@ -509,6 +509,59 @@ def test_learning_takes_the_class_a_request_names(learner, learner_class, model,
     assert bool(learner.learned) is learned
 
 
+def _taught(hooks, learner, data, halted=False, declared="personal", master=False):
+    """Whether something is learned from `data` with the gateway's own class guard."""
+    guard = hooks._ClassGuard(halt=types.SimpleNamespace(halted=lambda: halted))
+    guard.route_classes = lambda: ROUTES
+    learner._guard, learner._gate = guard, guard.passes
+    who = types.SimpleNamespace(
+        api_key="litellm_proxy_master_key" if master else "f" * 64,
+        key_alias=None if master else "module-papaia-work",
+        user_role="proxy_admin" if master else "internal_user",
+        metadata={} if master else {"papaia_need_classes": {"mid": declared}})
+
+    async def one():
+        await learner.async_pre_call_hook(who, None, data, "acompletion")
+        await asyncio.sleep(0)
+
+    asyncio.run(one())
+    return bool(learner.learned)
+
+
+@pytest.mark.parametrize(("header", "more", "learned"), [
+    ("internal", {}, True), (None, {}, True),
+    ("confidential", {}, False), ("personal", {"declared": "internal"}, False),
+    (None, {"declared": "confidential"}, False), ("no-class", {}, False),
+    ("internal", {"halted": True}, False),
+    (None, {"master": True}, True), (None, {"master": True, "halted": True}, False),
+])
+def test_learning_follows_the_checks_of_the_gateway(hooks, learner, header, more, learned):
+    data = request(model="mid")
+    if header is not None:
+        data["proxy_server_request"]["headers"]["x-papaia-data-class"] = header
+    assert _taught(hooks, learner, data, **more) is learned
+
+
+def test_learning_stays_off_while_the_checks_cannot_be_asked(learner, capsys):
+    def gate(who, data):
+        raise OSError("gone")
+
+    learner._gate = gate
+    data = request()
+
+    async def one():
+        await learner.async_pre_call_hook(None, None, data, "acompletion")
+        await asyncio.sleep(0)
+
+    asyncio.run(one())
+    assert learner.learned == [] and "nothing learned (OSError)" in capsys.readouterr().err
+
+
+def test_only_the_hook_of_litellm_asks_the_checks(hooks):
+    assert hooks.papaia_person_memory._gate == hooks.papaia_class_guard.passes
+    assert hooks._PersonMemory(url="", router=Router())._gate is None
+
+
 def test_learning_asks_the_alias_the_gateway_judges(hooks):
     compose = yaml.safe_load((HOOKS.parents[2] / "infra" / "memory" / "docker-compose.yml")
                              .read_text(encoding="utf-8"))
