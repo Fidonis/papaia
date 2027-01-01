@@ -161,7 +161,10 @@ and nothing else: a prefix such as `<add-on>-` would let one add-on take
 the names another may want later. Every such name, and the `name` of each entry (the `CN`),
 is one plain label: no dot, so no public suffix, no host below a public domain and no IP
 literal; no wildcard; no upper case and no trailing dot; not all digits (a resolver reads `127`
-as an address); no IDNA or punycode label (`xn--`, or `--` in the third and fourth place). The
+as an address); no IDNA or punycode label (`xn--`, or `--` in the third and fourth place). `localhost` and the
+other names every host has for itself are not an add-on's either, and neither is any name the
+core's compose files give a service: its service name, `container_name`, `hostname` and the
+aliases on its networks (the model gateway's `model-gateway`, for one). The
 core's services trust the platform CA next to the public roots for calls to the outside, and the
 CA has no name constraints, so a certificate of it for `login.example.com` would let a service
 that answers to that name on a shared network stand in for the real one. A certificate of the platform CA proves the name of a service, and a client certificate carries
@@ -196,6 +199,11 @@ issued for it keeps the name, whatever the order of `deployment.yaml` says, whic
 restore can change; only where both or neither have one the earlier add-on keeps it, the order
 being that of their first installation (an add-on installed again keeps its place). The later
 one gives way; the holder is not affected and keeps its certificates.
+
+Two limits are known. A certificate that has expired still counts as issued when two add-ons
+claim a name, so its add-on keeps the name until the request is dropped or `papaia-ctl pki
+purge` removes it. And a file of the operator at a path the core generates (an override named
+like a generated one) is overwritten by the next render, as it always was.
 
 `addon rollback` applies the rule of the install to the version it goes back to, before anything
 changes: a version that asks for a name another add-on holds is refused, with the holder named.

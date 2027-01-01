@@ -1072,6 +1072,8 @@ def test_the_namespace_rules_keep_an_add_on_off_the_names_of_the_core(name):
     ("acme", "xn--acme-api-x9a"),
     ("xy", "xy--acme"),
     ("acme", "127"),
+    ("acme", "localhost"),
+    ("acme", "ip6-localhost"),
 ])
 def test_an_add_on_gets_no_certificate_for_a_name_that_could_be_public(module, name):
     with pytest.raises(pki.PkiError):
@@ -1235,3 +1237,21 @@ def test_a_service_under_reset_is_no_service_of_the_add_on(install):
     _write_yaml(folder / "papaia-app.yaml", manifest)
     why = _refusal(install, folder, "acme")
     assert why and "is no service of the add-on's compose file" in why
+
+
+@pytest.mark.parametrize(("alias", "compose"), [
+    ("model-gateway", "src/ai/litellm/docker-compose.yml"),
+    ("model-guard-check", "src/ai/agentgateway/docker-compose.yml"),
+])
+def test_a_network_alias_of_a_core_service_is_taken(install, alias, compose):
+    """The core's compose files are read as they ship: an alias on a network, with its
+    `${VAR:-default}` read as the default, is a name of the core like a service name."""
+    real = Path(__file__).resolve().parents[2] / compose
+    target = install["repo"] / compose
+    target.parent.mkdir(parents=True)
+    target.write_text(real.read_text(encoding="utf-8"), encoding="utf-8")
+    assert alias in pki.core_names(install["repo"])
+    assert alias not in pki.core_names(install["repo"] / "nowhere")
+    folder = _folder(install, [alias], _block(alias, [alias]))
+    why = _refusal(install, folder)
+    assert why and "name of a service of the core" in why
