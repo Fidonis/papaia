@@ -177,9 +177,9 @@ path = "tools/lib/cluster_data.py"
 within = "_restore_config_dir"
 subject = "subprocess.run"
 input = "operator-config"
-reason = "docker run of the pinned backup image with a literal sh -c script; the archive name reaches the script only as the environment variable ARCHIVE, the mounts are the configuration folder and the restore point the operator chose."
+reason = "docker run of the pinned backup image with a literal sh -c script that takes no value from outside; the archive arrives on standard input and the only mount is the configuration folder."
 expires = 2027-05-20
-approved_by = "core maintainers; countersigned by the security officer (ISB, Fidonis GmbH), 2026-11-25"
+approved_by = "core maintainers (security officer countersignature pending)"
 
 [[exception]]
 rule = "code-exec"
