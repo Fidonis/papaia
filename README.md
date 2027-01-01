@@ -2169,12 +2169,15 @@ tools/papaia-ctl service-grant revoke  --account=NAME --audience=NAME [--config-
 ```
 
 Lets a registered service account reach an audience another module serves for services
-(`identity` lists `service`), with stated effects ([ADR 0060](docs/adr/0060-let-the-operator-grant-a-service-account-an-audience-another-module-serves.md)):
+(`identity` lists `service`; not `mcp-paperless`, whose accounts `paperless-gate` admits),
+with stated effects ([ADR 0060](docs/adr/0060-let-the-operator-grant-a-service-account-an-audience-another-module-serves.md)):
 for example the service account of an installed add-on that uses the connection registry
 (`papaia-connect`), or a module's account that calls an installed add-on. `approve` shows
 the account, the audience, the module that serves it and the effects the server declares,
 with a hash. Nothing is recorded until you confirm that hash, on a terminal or with
-`--accept-grant=<hash>`; without either the command stops with exit code 4. A grant with `w`
+`--accept-grant=<hash>`; without either the command stops with exit code 4. Note that a grant
+of `papaia-connect`, also with `r` alone, makes the account a client of the registry, which
+hands it stored credentials of that service. A grant with `w`
 or `d` is confirmed like a write pairing: by a second host account, or, while
 `approvals.four_eyes` is `off`, by the one that asked. `revoke` revokes a grant (the row stays as
 `revoked`, and an add-on asking for it again does not bring it back; only `approve` does); the

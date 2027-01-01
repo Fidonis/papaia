@@ -1266,18 +1266,24 @@ grants:
     state: confirmed           # or pending, or revoked
     requested_by: host:anna    # a grant with w or d names both persons
     confirmed_by: host:bert
+    served_by: papaia-connect  # the module that served the audience when it was confirmed
 ```
 
 A grant is recorded only for an audience whose `exposes` entry lists `service` in `identity`
 (and is not a personal area), that exchanges no tokens, has no path of its own for accounts
-(`mcp-qdrant`, `papaia-people`, `papaia-audit`), is not person-only and is not the control
+(`mcp-qdrant`, `papaia-people`, `papaia-audit`, and `mcp-paperless`, whose accounts
+`paperless-gate approve` admits), is not person-only and is not the control
 plane (`papaia-manager-api`), with effects the entry's operations declare. Today that is
 `papaia-connect` (`r`, `w`, `d`), `papaia-prefs` (`r`) and the audiences of installed add-ons
 that list `service`. The realm sync checks all of it again; a grant that fails, waits for its
 approval, is revoked, or whose account or audience is not installed or registered any more
 assigns nothing and is named in the output (`service grant ...: ...`). Such a row is inactive,
-never an error: the sync, `revoke` and the uninstall still run. One plan decides: a grant
-that is active there gives all four results below, any other none.
+never an error: the sync, `revoke` and the uninstall still run. A grant is also bound to the
+module that served the audience when it was confirmed (`served_by`): while another one serves
+it, the grant assigns nothing until `approve` decides again. The account of an installed
+add-on is released for no more than the effects its manifest declares now, also where the
+recorded grant holds more. One plan decides: a grant that is active there gives all four
+results below, any other none.
 
 What a confirmed grant changes, with the next `realm sync`:
 
@@ -1286,7 +1292,16 @@ What a confirmed grant changes, with the next `realm sync`:
 | The account's client | The optional scope of the audience (`aud-<audience>`), as for a declared audience. |
 | `security/addon-azp/<audience>/azp-allowlist.json` | The account with the effects of the grant. |
 | `azp` of the catalog entry | The account, rendered by the command that changed the grant (not as root; then the next `start` or `realm sync`). |
-| `CONNECT_SERVICE_CLIENTS` of the registry (audience `papaia-connect`) | `<account>=<service>`, the service being the module that owns the account (an add-on's name, or a platform owner without `papaia-`); `start` writes the override again. The registry has no effects to set: a read grant gives the account what the registry allows a client of that service. |
+| `CONNECT_SERVICE_CLIENTS` of the registry (audience `papaia-connect`) | `<account>=<service>`, the service being the module that owns the account (an add-on's name, or a platform owner without `papaia-`); `start` writes the override again. The registry has no effects to set: a read grant gives the account what the registry allows a client of that service, which includes stored credentials (sealed for the call) of the accounts persons and teams let that service use and of those held for the service account. The statement the operator confirms says so. |
+
+The list of `prefs` is `security/azp/azp-allowlist.json` (see "Mein Bereich"): the preference
+store releases a service account with `read` alone, whatever the grant holds.
+
+The registry reads the names of the add-ons at each of its starts and does not start with a
+service client they no longer list. `addon uninstall`, `upgrade` and `rollback` therefore
+recreate a running registry from the override they rendered (on one host, once a grant was
+ever recorded); where they cannot, and in a distributed installation, they say to run
+`papaia-ctl start` before it restarts.
 
 Where the request comes from:
 
@@ -1297,8 +1312,12 @@ Where the request comes from:
   `--json` as `service_grants`), do not refuse it when it can be granted, and record it when
   the confirmation of the names is given in that run (`--accept-names`). The grant counts
   only while the add-on's manifest still names the audience. Any other foreign audience is
-  still refused (exit 2). `addon uninstall` removes the grants of the add-on's accounts and
-  those to the audiences it serves.
+  still refused (exit 2). The names and the grants of a version are recorded together: where
+  a grant cannot be recorded, neither is, and the next run asks again.
+- `addon upgrade` and `rollback` remove the grants of accounts and to audiences the new
+  version no longer declares and name them; the automatic way back of a failed upgrade puts
+  them back. `addon uninstall` removes the grants of every account the add-on may declare
+  (those of the platform register too) and those to what it serves.
 
 Effects follow the operations: `read` gives `r`, `write` gives `w`, `delete` gives `d`,
 `check` gives `x`; an operation with the effect `send` cannot be released, so it is not
@@ -1311,9 +1330,10 @@ a token the account holds stays valid for up to the access-token lifetime (240 s
 catalog is not rendered again by a command run as root; `papaia-ctl start` makes everything
 effective now. A revoked grant is not brought back by an add-on's request at an upgrade or rollback, under
 the same or another account name (the revocation binds to the add-on and the audience), only by
-`service-grant approve`; an upgrade or rollback without the account drops its other grants and
-keeps the revoked rows, the uninstall removes all. An audience served by the core is grantable
-only if it is on a short list in the code (`papaia-connect`, `papaia-prefs`).
+`service-grant approve`; an upgrade or rollback keeps the revoked rows. The uninstall removes
+the revoked rows of the add-on's own accounts; those of other accounts to what it served stay,
+so the refusal also holds when it is installed again. An audience served by the core is
+grantable only if it is on a short list in the code (`papaia-connect`, `papaia-prefs`).
 
 `papaia-ctl doctor` checks that every pairing of the installed suite is recorded. A grant has no
 list in the signed bill of materials to compare with, so `doctor` shows none;

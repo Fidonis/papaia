@@ -55,26 +55,35 @@ A service grant is (account, audience, effects) that the operator confirmed. It 
 in `$PAPAIA_CONFIG_DIR/security/service-grants.yaml` (`papaia.service-grants/1`), beside
 `pairings.yaml`, with the same trust rules (owner, no write for group or others, no link),
 the same lock, the same atomic replacement and the same handling as root for a second host
-account (ADR 0034). Every row has `state` (`confirmed`, `pending` or `revoked`), and
-`requested_by` and `confirmed_by` (host accounts). A missing file grants nothing; no
+account (ADR 0034). Every row has `state` (`confirmed`, `pending` or `revoked`),
+`requested_by` and `confirmed_by` (host accounts), and `served_by`, the module that served
+the audience when it was confirmed. A missing file grants nothing; no
 migration is needed, and a core that does not know the file ignores it, so a downgrade
 removes the grants' effect instead of breaking the sync.
 
 What may be granted, checked when a grant is recorded and again by every realm sync. A grant
 that fails the second check, or whose account or audience is gone, is inactive: the sync
-names it in its output and assigns nothing for it. A row whose account is no longer
-registered is kept as inactive, as one whose audience is gone is, so the sync and `revoke`
-still run: this is what happens to a platform account that is renamed. An add-on's upgrade
-or rollback does not leave such rows for its own accounts: it removes the rows of accounts the
-new version no longer declares, except revoked ones (see Confirmation); the uninstall removes
-every row of the add-on.
+names it in its output and assigns nothing for it. The file is still read, so the sync and
+`revoke` run, also after a later release refused its audience or removed the name. A row
+whose account is no longer registered is kept as inactive, as one whose audience is gone is:
+this is what happens to a platform account that is renamed. While another module serves the
+audience than the one in `served_by`, the grant is inactive too; `approve` then decides it
+anew.
+
+An add-on's upgrade or rollback removes the rows of accounts the new version no longer
+declares and the rows to audiences it no longer declares, except revoked ones (see
+Confirmation), and names them. The automatic way back of a failed upgrade puts back what that
+upgrade removed or recorded, each row only where nobody changed it since. The uninstall
+removes the rows of every account the add-on may declare, those of the platform register too,
+and those to what it served.
 
 - the account is a registered service account (platform register or installation register);
 - the audience is registered, is served by an installed module or a core profile, and its
   `exposes` entry lists `service` in `identity` and is not a personal area (`kind: me`);
 - the audience exchanges no tokens, is not paired by the sync itself (`papaia-audit`), has no
   path of its own for accounts (the reading accounts of `mcp-qdrant`; `papaia-people`, which
-  `addon members allow` confirms), is not person-only and is not a control-plane audience;
+  `addon members allow` confirms; `mcp-paperless`, whose accounts `paperless-gate approve`
+  admits), is not person-only and is not a control-plane audience;
 - an audience served by the core (a module of a core profile) is grantable only if it is
   named in a short list in the code (`CORE_GRANTABLE_AUDIENCES`: `papaia-connect`,
   `papaia-prefs`); every other audience of the core is refused, also one a later release
@@ -103,7 +112,10 @@ grant could check.
 
 `papaia-ctl service-grant approve --account=A --audience=X --effects=r` shows the account,
 the audience, the module that serves it and the effects the server declares, with a hash of
-that statement. It records the grant only after the operator confirms the hash: a yes on a
+that statement; for `papaia-connect` the statement also says that a client of the registry
+receives stored credentials, which the effect letters do not limit. What is recorded is what
+was shown: a row or a serving module that changed meanwhile refuses the decision. It records
+the grant only after the operator confirms the hash: a yes on a
 terminal, or `--accept-grant=<hash>`; without either it stops with exit code 4 and prints the
 command. `-y` never confirms. A grant with `w` or `d` is confirmed like a write pairing
 (ADR 0042, ADR 0047): another host account than the one that asked confirms it, or the one
@@ -119,7 +131,8 @@ second person for a write, grants it again. The row carries the add-on (`module`
 the owner of the account in the installation register; `revoke` fills it when it is missing and
 the account is still registered. Where neither is possible the memory stays with (account,
 audience). An upgrade or rollback keeps revoked rows; the
-uninstall of the add-on removes them (a fresh install then shows the request anew). `list`
+uninstall of the add-on whose account it is removes them (a fresh install then shows the
+request anew). The uninstall of the serving add-on keeps the revoked rows of others. `list`
 shows all rows.
 
 Every recording, approval, narrowing (fewer effects, as with a pairing), revocation, removal
@@ -132,6 +145,9 @@ One source decides: a grant the realm sync plans as active (`plan.service_grants
 every check above) produces all four results below, and a grant that is not active (waiting,
 revoked, inactive) produces none of them.
 
+- An account of an installed add-on is released for no more than the effects its manifest
+  declares now, whatever the recorded grant holds; a version that declares fewer is narrowed
+  by the plan, not by changing the row, so the way back stays open.
 - The realm sync gives the account's client the exchange scope of the audience
   (`aud-<audience>`, taken from the register, never built from strings), as for an audience
   the account declares itself. For an add-on's account that names the audience itself, the
@@ -148,8 +164,11 @@ revoked, inactive) produces none of them.
   prefix `papaia-` (`svc-rag-ingest`, owner `papaia-rag`, is `rag`). An account with neither
   is not listed. The registry takes a service client for the whole service and has no effects
   of its own to set: a read grant on the registry gives the account what the registry allows a
-  client of that service. The effects of the grant limit the allow lists, not the registry.
-  The override is written again by `start`.
+  client of that service, which includes stored credentials sealed for the call. The effects
+  of the grant limit the allow lists, not the registry. The override is written again by
+  `start`. The registry reads the names of the add-ons at each start and does not start with
+  a client they no longer list, so the add-on commands that remove names recreate a running
+  registry from the override (on one host), and otherwise say to run `start`.
 
 A revocation, like any change of a grant, takes effect with the next `realm sync` (`start`
 runs it): the client loses the scope and the allow list the entry then. A token the account
@@ -175,16 +194,15 @@ start` makes all of it effective now.
   waits for a second person while `approvals.four_eyes` is on, and the command names the
   approval that is left. Every other foreign audience stays refused with exit code 2.
 - Only a confirmation given in that run records a grant, and only a grant the operator did
-  not revoke: a revoked row stays revoked (see Confirmation) and the command says so.
+  not revoke: a revoked row stays revoked (see Confirmation) and the command says so. The
+  names of the version and its grants are recorded together: where a grant cannot be
+  recorded, neither stays, and the next run asks again.
 - What cannot be recorded is found before anything is: a request for more effects than the
   recorded grant holds (for example `r` to `rw`) stops the command with the names of the new
   version not recorded. After the operator revoked the grant the command goes through, records
   nothing for that request (the grant is revoked) and names the `service-grant approve` that
   grants the wider effects. Requests are checked first and recorded after.
-- Such a grant counts only while the manifest of the add-on still names the audience. An
-  upgrade or rollback to a version that no longer declares the account removes that
-  account's grants, revoked ones excepted; an uninstall removes those of the add-on's
-  accounts and module and those to the audiences it serves.
+- Such a grant counts only while the manifest of the add-on still names the audience.
 
 ### Where this differs from ADR 0049
 
