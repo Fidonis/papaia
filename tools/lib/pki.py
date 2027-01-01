@@ -406,6 +406,22 @@ def holders(config_dir: Path, repo_root: Path, exclude: str = "") -> dict[str, s
     return found
 
 
+def core_names(repo_root: Path) -> set[str]:
+    """The names the core itself holds: its catalogue, the names its own PKI requests carry
+    (whichever profile is on) and the services of its compose files."""
+    from . import topology
+
+    names: set[str] = set(topology.CATALOGUE)
+    for path in sorted((repo_root / "src").rglob(CORE_REQUEST_FILE)):
+        doc = _safe_yaml(path)
+        names |= _requested_names(doc.get("pki") if isinstance(doc, dict) else None)
+    for path in sorted((repo_root / "src").rglob("docker-compose*.yml")):
+        doc = _safe_yaml(path)
+        services = doc.get("services") if isinstance(doc, dict) else None
+        names |= {str(k) for k in services} if isinstance(services, dict) else set()
+    return names
+
+
 def taken_names(config_dir: Path, repo_root: Path, exclude: str = "") -> set[str]:
     """The service and DNS names an add-on must not hold a certificate for: those something
     else holds a request for (`holders`), the services of the core's compose files, the
@@ -414,13 +430,7 @@ def taken_names(config_dir: Path, repo_root: Path, exclude: str = "") -> set[str
     service it brings in through `include` is not among them. An add-on's name for its own
     certificate can then never be one a client of the platform already trusts for another
     server."""
-    from . import topology
-
-    names: set[str] = set(topology.CATALOGUE) | set(holders(config_dir, repo_root, exclude))
-    for path in sorted((repo_root / "src").rglob("docker-compose*.yml")):
-        doc = _safe_yaml(path)
-        services = doc.get("services") if isinstance(doc, dict) else None
-        names |= {str(k) for k in services} if isinstance(services, dict) else set()
+    names: set[str] = core_names(repo_root) | set(holders(config_dir, repo_root, exclude))
     for entry in (deployment.load(config_dir) or {}).get("addons") or []:
         other = entry.get("name") if isinstance(entry, dict) else None
         if not other or other == exclude or not entry.get("path"):
@@ -535,6 +545,12 @@ def collect(
                 **request_context(name, path, config_dir, repo_root),
             )
         except PkiError as exc:
+            if security_profile.load(root).addon_pki_required and (
+                _requested_names(manifest.get("pki")) & core_names(repo_root)
+            ):
+                # The strict profile stops on a name of the core, as on any other fault of
+                # the add-on's request (addon_refusal above).
+                raise PkiError(str(exc)) from None
             # A name another server holds, or one the add-on's compose file lacks: this
             # add-on only. Its certificates are neither issued nor renewed and stay where
             # they are, every other request goes on, and the core's never gives way.
@@ -1224,8 +1240,10 @@ def _issue(
             _warn_owner(request, result)
 
         _note_held(held, result)
+        _set_aside(root, held, audit, result)
+        _clear_held(root, requests, audit)
         _remove_unrequested(root, [*requests, *held], audit, result)
-        _write_inventory(root, requests, pems, _source(ca))
+        _write_inventory(root, requests, pems, _source(ca), held)
         _write_trust_bundle(config_dir, bundle)
     finally:
         audit.close()
@@ -1276,11 +1294,54 @@ def _issued_dirs(root: Path):
                 yield module_dir, directory
 
 
+HELD_SUFFIX = ".held"
+
+
 def _note_held(held: list[ServiceRequest], result: Result) -> None:
-    """A warning for each request that is held back; what the PKI wrote for it earlier stays
-    on disk until it expires or the operator removes it."""
+    """A warning for each request that is held back."""
     for request in held:
         result.warnings.append(f"{request.label}: not issued: {request.hold}")
+
+
+def _set_aside(root: Path, held: list[ServiceRequest], audit: _Audit, result: Result) -> None:
+    """Put the certificate and key of each held request aside, in their directory, under
+    names the service does not read (`tls.key.held`): a name conflict must not leave a valid
+    certificate for the name in use. Owner and mode stay; a later run does the same again
+    without effect; the CA's files are never touched. A running service keeps the key it
+    loaded until it restarts."""
+    for request in held:
+        directory = root / request.module / request.name
+        moved = False
+        try:
+            for kind in ("tls", "client"):
+                for suffix in ("key", "crt"):
+                    source = directory / f"{kind}.{suffix}"
+                    if source.is_file():
+                        if not moved:
+                            audit.before()
+                        os.replace(source, directory / f"{kind}.{suffix}{HELD_SUFFIX}")
+                        moved = True
+        except PermissionError:
+            result.warnings.append(
+                f"{request.label}: held back, but {directory} belongs to another account; run "
+                f"'{ROOT_COMMAND}' to set its certificate aside"
+            )
+            continue
+        if moved:
+            audit.row("certificate", request.label, "held", "hold")
+
+
+def _clear_held(root: Path, requests: list[ServiceRequest], audit: _Audit) -> None:
+    """Remove what `_set_aside` left for a request that is issued again."""
+    for request in requests:
+        directory = root / request.module / request.name
+        try:
+            found = sorted(directory.glob(f"*{HELD_SUFFIX}")) if directory.is_dir() else []
+            for path in found:
+                audit.before()
+                path.unlink(missing_ok=True)
+        except PermissionError:
+            continue
 
 
 def _remove_unrequested(root: Path, requests: list[ServiceRequest], audit: _Audit,
@@ -1563,7 +1624,7 @@ def _install_external(
         pems = [(pem, "external") for pem in _pems(bundle)]
         if _read(root / "ca-bundle.crt") != bundle:
             common.atomic_write(root / "ca-bundle.crt", bundle)
-        _write_inventory(root, requests, pems, "external")
+        _write_inventory(root, requests, pems, "external", held)
         _write_trust_bundle(config_dir, bundle)
     finally:
         audit.close()
@@ -1620,7 +1681,7 @@ def _iso(value: datetime) -> str:
 
 
 def _write_inventory(root: Path, requests: list[ServiceRequest], pems: list,
-                     source: str = "pki") -> None:  # fmt: skip
+                     source: str = "pki", held: list[ServiceRequest] = ()) -> None:  # fmt: skip
     services = []
     known = {
         (s.get("module"), s.get("name")): s
@@ -1645,6 +1706,22 @@ def _write_inventory(root: Path, requests: list[ServiceRequest], pems: list,
             if (request.module, request.name) in known:
                 services.append(known[(request.module, request.name)])
             continue
+        services.append(entry)
+    for request in sorted(held, key=lambda r: r.label):
+        directory = root / request.module / request.name
+        entry = {
+            "module": request.module, "name": request.name, "dns": list(request.dns),
+            "client": request.client, "state": "held", "reason": request.hold,
+        }
+        # The certificate set aside is still valid until it ends: the inventory says when.
+        for kind, key in (("tls", "server_not_after"), ("client", "client_not_after")):
+            for cert in (directory / f"{kind}.crt", directory / f"{kind}.crt{HELD_SUFFIX}"):
+                try:
+                    if cert.is_file():
+                        entry[key] = _iso(_not_after(cert.read_text(encoding="utf-8")))
+                        break
+                except (PermissionError, PkiError):
+                    continue
         services.append(entry)
     inventory = {
         "format": FORMAT,
@@ -1682,6 +1759,7 @@ def status(config_dir: Path, now: datetime | None = None) -> dict:
     now = now or datetime.now(timezone.utc)
     found = read_inventory(config_dir)
     inventory = found or {"ca": [], "services": []}
+    attention: list[str] = []
     rows = [
         (f"ca {ca['subject']} ({ca['role']})", ca["not_after"],
          CA_WARN_DAYS if ca["role"] in ("active", "staged", "external") else None)
@@ -1689,10 +1767,12 @@ def status(config_dir: Path, now: datetime | None = None) -> dict:
     ]  # fmt: skip
     for service in inventory["services"]:
         label = f"{service['module']}/{service['name']}"
+        if service.get("state") == "held":
+            attention.append(f"{label} (held: {service.get('reason', '')})")
         for key, file in (("server_not_after", "tls.crt"), ("client_not_after", "client.crt")):
             if key in service:
                 rows.append((f"{label}/{file}", service[key], LEAF_WARN_DAYS))
-    certificates, attention = [], []
+    certificates = []
     for label, end, limit in rows:
         days = (datetime.strptime(end, _TIME).replace(tzinfo=timezone.utc) - now).days
         certificates.append({"certificate": label, "not_after": end, "days_left": days})
@@ -1732,6 +1812,9 @@ def doctor_files(config_dir: Path) -> list[Path]:
     root = pki_dir(config_dir)
     files = sorted((root / "ca").glob("ca.crt")) + sorted((root / "ca").glob("next.crt"))
     files += sorted(root.glob("*/*/tls.crt")) + sorted(root.glob("*/*/client.crt"))
+    # What a name conflict set aside is still valid until it ends (`doctor certs` shows it).
+    files += sorted(root.glob(f"*/*/tls.crt{HELD_SUFFIX}"))
+    files += sorted(root.glob(f"*/*/client.crt{HELD_SUFFIX}"))
     trust = trust_bundle_path(config_dir)
     return files + ([trust] if trust.is_file() else [])
 

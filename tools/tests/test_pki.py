@@ -721,16 +721,95 @@ def test_the_issuance_judges_the_request_again_and_leaves_that_add_on_out(instal
     assert not (pki.pki_dir(install["config"]) / "studio").exists()
 
 
-def test_a_request_held_back_keeps_the_files_it_has(install):
+def _core_takes_studio_db(install) -> Path:
+    path = install["repo"] / "src" / "docker-compose.yml"
+    _write_yaml(path, {"services": {"studio-db": {}}})
+    return path
+
+
+def test_a_request_held_back_is_set_aside_not_deleted(install):
     _issue(install)
     root = pki.pki_dir(install["config"])
-    before = (root / "studio" / "studio-db" / "tls.crt").read_bytes()
-    # A core update brings a service named like one the add-on holds a certificate for.
-    _write_yaml(install["repo"] / "src" / "docker-compose.yml", {"services": {"studio-db": {}}})
+    directory = root / "studio" / "studio-db"
+    key, cert = (directory / "tls.key").read_bytes(), (directory / "tls.crt").read_bytes()
+    mode = (directory / "tls.key").stat().st_mode
+    ca_before = (root / "ca" / "ca.crt").read_bytes()
+    _core_takes_studio_db(install)
     result = _issue(install)
     assert result.removed == [] and result.issued == [] and result.renewed == []
-    assert (root / "studio" / "studio-db" / "tls.crt").read_bytes() == before
+    # Under names the service does not read; same bytes, same mode, nothing of the CA.
+    assert not (directory / "tls.key").exists() and not (directory / "tls.crt").exists()
+    assert (directory / "tls.key.held").read_bytes() == key
+    assert (directory / "tls.crt.held").read_bytes() == cert
+    assert (directory / "tls.key.held").stat().st_mode == mode
+    assert (root / "ca" / "ca.crt").read_bytes() == ca_before
+    assert (root / "studio" / "studio-gateway" / "client.key.held").is_file()
     assert any("studio/studio-gateway: not issued" in w for w in result.warnings)
+    # The same run again changes nothing.
+    again = _issue(install)
+    assert again.removed == [] and again.issued == [] and again.renewed == []
+    assert (directory / "tls.key.held").read_bytes() == key
+    assert sorted(p.name for p in directory.iterdir() if p.name.endswith(".held")) == [
+        "tls.crt.held", "tls.key.held",
+    ]
+
+
+def test_a_request_is_issued_afresh_once_its_name_is_free_again(install):
+    _issue(install)
+    root = pki.pki_dir(install["config"])
+    directory = root / "studio" / "studio-db"
+    old = (directory / "tls.crt").read_bytes()
+    taken = _core_takes_studio_db(install)
+    _issue(install)
+    taken.unlink()
+    result = _issue(install)
+    assert "studio/studio-db" in result.renewed
+    assert (directory / "tls.crt").read_bytes() != old
+    assert not list(directory.glob("*.held"))
+    assert not list((root / "studio" / "studio-gateway").glob("*.held"))
+
+
+def test_the_inventory_and_the_status_show_a_held_request(install):
+    _issue(install)
+    _core_takes_studio_db(install)
+    _issue(install)
+    inventory = pki.read_inventory(install["config"])
+    held = [s for s in inventory["services"] if s["module"] == "studio"]
+    assert {s["name"] for s in held} == {"studio-gateway", "studio-db", "studio-worker"}
+    assert all(s["state"] == "held" and "name of a service of the core" in s["reason"]
+               for s in held)
+    # The certificate set aside is still valid, and the inventory says until when.
+    assert all("server_not_after" in s for s in held if s["name"] != "studio-worker")
+    report = pki.status(install["config"])
+    assert any(a.startswith("studio/studio-db (held: ") for a in report["attention"])
+    assert any(c["certificate"] == "studio/studio-db/tls.crt" for c in report["certificates"])
+    names = {p.name for p in pki.doctor_files(install["config"])}
+    assert "tls.crt.held" in names
+
+
+def test_the_strict_profile_stops_on_a_name_of_the_core_the_standard_warns(install):
+    _core_takes_studio_db(install)
+    assert pki.collect(install["config"], install["repo"])  # standard: held, not an error
+    env = install["config"] / ".env"
+    env.write_text(env.read_text().replace("standard", "kritis"))
+    with pytest.raises(pki.PkiError, match="studio-db"):
+        pki.collect(install["config"], install["repo"])
+
+
+def test_the_strict_profile_only_holds_a_name_of_another_add_on(install):
+    other = install["addon"].parent / "other"
+    _write_yaml(other / "papaia-app.yaml", {"name": "other", "pki": _block("other", ["other"])})
+    _write_yaml(other / "docker-compose.yml", {"services": {"other": {}, "studio-db": {}}})
+    deployment = install["config"] / "deployment.yaml"
+    doc = yaml.safe_load(deployment.read_text())
+    doc["addons"].append({"name": "other", "path": str(other), "active": True})
+    deployment.write_text(yaml.safe_dump(doc))
+    env = install["config"] / ".env"
+    env.write_text(env.read_text().replace("standard", "kritis"))
+    held = [r for r in pki.collect(install["config"], install["repo"]) if r.hold]
+    assert {r.label for r in held} == {
+        "studio/studio-gateway", "studio/studio-db", "studio/studio-worker"
+    }
 
 
 def test_a_malformed_request_still_stops_the_issuance(install):
