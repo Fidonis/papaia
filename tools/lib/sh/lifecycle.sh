@@ -948,6 +948,8 @@ cmd_start() {
     else
         docker compose ${compose_args[@]+"${compose_args[@]}"} up ${up_flags[@]+"${up_flags[@]}"}
     fi
+    # For the move of `upgrade` (upgrade.sh): a step that fails from here on leaves them up.
+    [ -z "${PAPAIA_STARTED_MARKER:-}" ] || : > "$PAPAIA_STARTED_MARKER"
 
     # After `up`, so LiteLLM is there when LocalAI answers. The init job need not have
     # finished: LocalAI reads a model's `<name>.yaml` on the first request for it.
@@ -1444,9 +1446,11 @@ cmd_catalog_render() {
 
 cmd_model_migrate_report() {
     local config_dir="$DEFAULT_CONFIG_DIR"
+    local -a flags=()
     while [ $# -gt 0 ]; do
         case "$1" in
             --config-dir=*) config_dir="${1#*=}" ;;
+            --write|--declare-servers) flags+=("$1") ;;
             -h|--help) usage; exit 0 ;;
             *) error "Unknown option for model-gateway migrate-report: $1"; exit 2 ;;
         esac
@@ -1454,7 +1458,7 @@ cmd_model_migrate_report() {
     done
     CONFIG_DIR="$config_dir"
     _require_setup_done
-    py_cli model-migrate-report
+    py_cli model-migrate-report ${flags[@]+"${flags[@]}"}
 }
 
 # papaia-ctl rag egress: the RAG ingester's allow list at papaia-egress follows its job

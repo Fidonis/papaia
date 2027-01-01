@@ -296,8 +296,11 @@ _ADMIN_PATHS = (
     ("POST", "/key/delete"),
     ("GET", "/key/list?"),
     ("GET", "/health/readiness"),
-    # The models of LiteLLM's database, for `papaia-ctl model-gateway migrate-report`.
+    # The models, teams and users of LiteLLM's database, for `papaia-ctl model-gateway
+    # migrate-report` (lib/model_migration.py).
     ("GET", "/model/info"),
+    ("GET", "/team/list"),
+    ("GET", "/user/list?"),
     # Usage per end user, for `papaia-ctl person export|erase` (lib/person_core.py).
     ("GET", "/customer/info?"),
     ("POST", "/customer/delete"),

@@ -410,9 +410,9 @@ _SWITCH_NOTE = (
     "Switching to agentgateway. LiteLLM keeps running beside it until "
     "'setup --enable-litellm=false', and '--model-gateway=litellm' switches back. "
     "agentgateway does not read what LiteLLM keeps in its database: models added in its "
-    "Admin UI ('papaia-ctl model-gateway migrate-report' lists them), keys made there, "
-    "teams, users, budgets and the usage history. It has no budgets, and its UI changes "
-    "no model."
+    "Admin UI and keys made there ('papaia-ctl model-gateway migrate-report --write' takes "
+    "them over where it can), teams, users, budgets and the usage history. It has no "
+    "budgets, and its UI changes no model."
 )
 _SWITCH_NOTE_DISTRIBUTED = (
     "Switching to agentgateway. A distributed installation does not run the two gateways "
@@ -1305,15 +1305,54 @@ def cmd_catalog_render(args: argparse.Namespace) -> int:
 
 def cmd_model_migrate_report(args: argparse.Namespace) -> int:
     """`papaia-ctl model-gateway migrate-report`: what LiteLLM holds in its database and
-    agentgateway does not read, on stdout (lib/model_migration.py). Changes nothing."""
-    from . import model_gateway, model_migration, model_routes
+    agentgateway does not read, on stdout (lib/model_migration.py). Changes nothing without
+    --write, which puts what can be taken over into the operator's model and key files."""
+    from . import model_file, model_gateway, model_migration, model_routes
 
+    config_dir, repo_root = Path(args.config_dir), Path(args.repo_root)
+    if args.declare_servers and not args.write:
+        print("ERROR: --declare-servers goes with --write", file=sys.stderr)
+        return 2
     try:
-        print(model_migration.report(
-            Path(args.config_dir), model_gateway.connect(Path(args.config_dir))), end="")
-    except (model_gateway.ModelGatewayError, model_routes.ModelRoutesError) as exc:
+        admin = model_gateway.connect(config_dir)
+        if args.write:
+            for line in model_migration.write(config_dir, repo_root, admin,
+                                              declare=args.declare_servers):
+                print(line)
+        else:
+            print(model_migration.report(config_dir, admin, repo_root), end="")
+    except (model_gateway.ModelGatewayError, model_routes.ModelRoutesError,
+            model_file.ModelFileError) as exc:
         print(f"ERROR: model gateway: {exc}", file=sys.stderr)
         return 1
+    return 0
+
+
+MODEL_GATEWAY_STAYS = 10
+
+
+def _ask_yes_no(question: str, default: bool) -> bool:
+    print(f"{question} [{'Y/n' if default else 'y/N'}] ", end="", file=sys.stderr, flush=True)
+    reply = sys.stdin.readline().strip().lower()
+    return default if not reply else reply in ("y", "yes", "j", "ja")
+
+
+def cmd_model_gateway_move(args: argparse.Namespace) -> int:
+    """The last step of `upgrade` (ADR 0057): the `setup` options that move the installation
+    to agentgateway on stdout, one a line; exit 10 when it stays. Questions and reasons go to
+    stderr."""
+    from . import model_gateway, model_migration
+
+    config_dir = Path(args.config_dir)
+    options = model_migration.move(
+        config_dir, Path(args.repo_root), args.from_version,
+        lambda: model_gateway.connect(config_dir),
+        ask=_ask_yes_no if args.ask else None,
+        say=lambda line: print(line, file=sys.stderr))
+    if options is None:
+        return MODEL_GATEWAY_STAYS
+    for option in options:
+        print(option)
     return 0
 
 
@@ -6350,7 +6389,14 @@ def build_parser() -> argparse.ArgumentParser:
     p_model_keys.set_defaults(func=cmd_model_keys_sync)
 
     p_migrate_report = sub.add_parser("model-migrate-report")
+    p_migrate_report.add_argument("--write", action="store_true")
+    p_migrate_report.add_argument("--declare-servers", action="store_true")
     p_migrate_report.set_defaults(func=cmd_model_migrate_report)
+
+    p_gateway_move = sub.add_parser("model-gateway-move")
+    p_gateway_move.add_argument("--from", dest="from_version", required=True)
+    p_gateway_move.add_argument("--ask", action="store_true")
+    p_gateway_move.set_defaults(func=cmd_model_gateway_move)
 
     p_replay_chat = sub.add_parser("replay-chat-sync")
     p_replay_chat.set_defaults(func=cmd_replay_chat_sync)

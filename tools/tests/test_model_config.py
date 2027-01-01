@@ -7,6 +7,7 @@ from __future__ import annotations
 import ipaddress
 import json
 from collections.abc import Iterator
+from decimal import Decimal
 from pathlib import Path
 
 import audit_row_check
@@ -479,6 +480,9 @@ def test_a_stored_key_is_not_sent_to_another_address(installation):
     ({"set": [{"name": "x", "url": _LOCAL, "key": "INFERENCE_HOST_X"}]},
      ("key_not_allowed", "x", "key")),
     ({"defaults": {"chat": "nothing"}}, ("invalid_field", "nothing", "defaults.chat")),
+    ({"trust": ["https://172.30.0.5,"]}, ("invalid_field", None, "trust")),
+    ({"trust": ["https://inference.example.lan https://other.example.lan"]},
+     ("invalid_field", None, "trust")),
     ({"set": [{"name": "x", "url": _LOCAL}], "defaults": {"embedding": "x"}},
      ("invalid_field", "x", "defaults.embedding")),
 ])
@@ -587,11 +591,31 @@ def test_the_second_person_sees_that_a_change_removes_a_key(installation):
     assert waiting(key=None)["key_removed"] is True
 
 
+def test_a_write_that_stops_midway_leaves_the_model_file(installation, monkeypatch):
+    _render(installation)
+    write_env = model_config.common.write_env_file
+    stopped: list[str] = []
+
+    def full(path, values):
+        if path.is_relative_to(installation.config):  # not the draft that is checked
+            stopped.append(path.name)
+            raise OSError("no space left")
+        write_env(path, values)
+
+    monkeypatch.setattr(model_config.common, "write_env_file", full)
+    with pytest.raises(OSError):
+        _apply(installation, _request(
+            installation, set=[_external()], trust=[f"https://{_HOST}:8443"]))
+    assert stopped == [".env"]
+    assert not (installation.config / model_file.MODELS_FILE).exists()
+
+
 def test_with_four_eyes_a_second_person_applies_a_change(installation):
     _render(installation)
     run_cli(installation.repo, installation.config, "settings-set",
             "--key=approvals.four_eyes", "--value=on")
-    proposed = _external(type="chat", context=32768, price={"input": "0.15", "output": 2},
+    proposed = _external(type="chat", context=32768,
+                         price={"input": Decimal("0.1500000"), "output": Decimal("1E+2")},
                          **{"class": "internal", "features": ["tools"]})
     answer = _apply(installation, _request(
         installation, set=[proposed], provider_key_for="team-chat",
@@ -602,7 +626,8 @@ def test_with_four_eyes_a_second_person_applies_a_change(installation):
     assert shown["four_eyes"] and shown["pending"]["requested_by"] == _PERSON
     assert shown["pending"]["new_key"] and _KEY not in json.dumps(shown)
     # The second person sees what is to be applied, the address of the server included.
-    assert shown["pending"]["set"] == [{**proposed, "price": {"input": "0.15", "output": "2"}}]
+    assert shown["pending"]["set"] == [
+        {**proposed, "price": {"input": "0.15", "output": "100"}}]
     assert shown["pending"]["trust"] == [f"https://{_HOST}:8443"]
     assert "INFERENCE_HOST" not in json.dumps(shown["pending"])
     pending = installation.config / model_config.PENDING_FILE
