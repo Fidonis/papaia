@@ -1,0 +1,343 @@
+"""The link network of a module and the service grant of an add-on's audience (ADR 0061).
+
+A module that calls the service of an installed add-on from a component of its own, on a
+network of its own, cannot reach a service that serves its API itself over https unless that
+service joins the network. The core attaches it, in an offer override of the add-on, while a
+service grant from an account of that module to the audience is active in the plan, and only
+then. Without a grant nothing is written.
+"""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+import pytest
+import yaml
+
+from lib import catalog, cli_addon, gen_override
+from lib import realm_sync as rs
+from tests.test_addon_azp import _install
+from tests.test_addon_names import REAL_REPO, _args, _hash, world  # noqa: F401
+from tests.test_service_accounts import _account, _flow
+
+AUDIENCE = "mcp-paperless"
+PERSONS = {"requested_by": "host:anna", "confirmed_by": "host:bert"}
+SHARED = "papaia-papaia-flow-p-link"
+LINK = gen_override.resolve_app_network(
+    gen_override.link_network_name("papaia-flow", "paperless"), Path("/nonexistent")
+)
+
+
+def _flow_manifest() -> dict:
+    return {"name": "papaia-flow", "exposes": _flow(_account(audiences=[])).exposes}
+
+
+FLOW_COMPOSE = {
+    "services": {
+        "provider-link": {"networks": {"flow-p-link": {"ipv4_address": "10.231.61.21"}}},
+        "flow-egress": {"networks": {"flow-p-link": {}}},
+        "flow-api": {"networks": ["flow-net"]},
+        "flow-ingress": {"networks": ["flow-net"]},
+    },
+    "networks": {
+        "flow-p-link": {"name": "${PAPAIA_PROJECT:-papaia}-papaia-flow-p-link",
+                        "internal": True},
+        "flow-net": {"name": "${PAPAIA_PROJECT:-papaia}-papaia-flow-net"},
+    },
+}
+
+
+def _served_manifest(scheme: str = "https", dns: list[str] | None = None,
+                     service: str = "mcp") -> dict:
+    manifest = {
+        "name": "paperless",
+        "exposes": [{
+            "id": "paperless.mcp", "kind": "mcp", "audience": AUDIENCE,
+            "identity": ["person", "service"],
+            "address": {"service": service, "port": 8443, "scheme": scheme},
+            "operations": [{"name": "get", "effect": "read"}],
+        }],
+    }
+    if dns is not None:
+        manifest["pki"] = {"services": [{"name": service, "server": {"dns": dns}}]}
+    return manifest
+
+
+def _grant(config_dir: Path, state: str = "confirmed", effects=("r",)) -> None:
+    path = rs.service_grants_path(config_dir)
+    path.parent.mkdir(mode=0o700, exist_ok=True)
+    row = {"account": "svc-flow-events", "audience": AUDIENCE, "effects": list(effects),
+           "state": state, **({"confirmed_by": "host:anna"} if state == "confirmed" else {})}
+    if "w" in effects:
+        row.update(PERSONS)
+    path.write_text(yaml.safe_dump({"format": rs.SERVICE_GRANTS_FORMAT, "grants": [row]}))
+    path.chmod(0o600)
+
+
+def _world(tmp_path: Path, *, served: dict | None = None, service: str = "mcp", **grant) -> Path:
+    config_dir, _ = _install(
+        tmp_path, _flow_manifest(), served or _served_manifest(dns=[service], service=service)
+    )
+    for name, compose in (("papaia-flow", FLOW_COMPOSE),
+                          ("paperless", {"services": {service: {}, "db": {}}})):
+        (tmp_path / "addons-src" / name / "docker-compose.yml").write_text(yaml.safe_dump(compose))
+    if grant.get("state") != "none":
+        _grant(config_dir, **grant)
+    return config_dir
+
+
+def _generate(config_dir: Path) -> tuple[Path, Path]:
+    """(the add-on's link override, the module's offer override for it)"""
+    gen_override.generate_addon_join_overrides(config_dir, REAL_REPO)
+    return (gen_override.link_override_path(config_dir, "paperless", "papaia-flow"),
+            gen_override.offer_override_path(config_dir, "papaia-flow", "paperless"))
+
+
+def test_an_active_grant_creates_a_network_of_two_members(tmp_path, capsys):
+    addon_side, module_side = _generate(_world(tmp_path))
+    mine = yaml.safe_load(addon_side.read_text())
+    assert mine["services"] == {"mcp": {"networks": {"default": {}, LINK: {}}}}
+    # Created by the core for the pair: internal, labelled, no fixed address, no range.
+    assert mine["networks"] == {LINK: {
+        "name": LINK, "internal": True,
+        "labels": {gen_override.LINK_LABEL: "papaia-flow:paperless"},
+    }}
+    theirs = yaml.safe_load(module_side.read_text())
+    # The module's component keeps what it has (its fixed address) and gains the network.
+    assert theirs["services"] == {"provider-link": {"networks": {
+        "flow-p-link": {"ipv4_address": "10.231.61.21"}, LINK: {},
+    }}}
+    assert theirs["networks"] == {LINK: {"external": True}}
+    assert theirs[gen_override.DOCKING_KEY] == gen_override.DOCKING_OPTIONAL
+    # Nothing of the shared segment, no other container, no alias.
+    assert SHARED not in json.dumps(mine) and "db" not in mine["services"]
+    assert "aliases" not in json.dumps([mine, theirs])
+    assert "provider-link joins the network of its link" in capsys.readouterr().err
+
+
+def test_the_network_name_is_bound_to_both_modules():
+    names = {
+        gen_override.link_network_name(x, y)
+        for x, y in (("a", "b"), ("b", "a"), ("a", "bb"), ("a" * 40, "b"), ("a" * 40 + "x", "b"))
+    }
+    assert len(names) == 5
+    assert all(len(n) <= 63 for n in names)
+
+
+def test_the_link_network_gets_a_block_from_the_subnet_pool(tmp_path):
+    from lib import subnet_pool
+
+    config_dir = _world(tmp_path)
+    _generate(config_dir)
+    deployed = yaml.safe_load((config_dir / "deployment.yaml").read_text())
+    addon = next(a for a in deployed["addons"] if a["name"] == "paperless")
+    assert LINK in subnet_pool.addon_keys(config_dir, REAL_REPO, addon, deployed)
+
+
+@pytest.mark.parametrize(
+    ("grant", "served", "why"),
+    [
+        ({"state": "none"}, None, None),
+        ({"state": "pending"}, None, None),
+        ({"state": "revoked"}, None, None),
+        # The second check fails: the entry does not declare the granted effect.
+        ({"effects": ("r", "w")}, None, None),
+        ({}, _served_manifest(scheme="http", dns=["mcp"]), "not https"),
+        ({}, _served_manifest(dns=None), "pki"),
+        ({}, _served_manifest(dns=["paperless-api"]), "does not cover the name 'mcp'"),
+        ({}, _served_manifest(dns=["flow-ingress"]), "is not a name of add-on"),
+    ],
+    ids=["no grant", "pending", "revoked", "inactive", "http", "no certificate", "wrong name",
+         "foreign name"],
+)
+def test_nothing_joins_without_an_active_grant_over_https(tmp_path, capsys, grant, served, why):
+    for path in _generate(_world(tmp_path, served=served, **grant)):
+        assert not path.exists()
+    if why:
+        assert why in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("service", ["flow-ingress", "provider-link", "flow-api", "qdrant-mcp-tls"])
+def test_a_service_named_like_another_server_does_not_join(tmp_path, capsys, service):
+    for path in _generate(_world(tmp_path, service=service)):
+        assert not path.exists()
+    assert "does not link to 'papaia-flow'" in capsys.readouterr().err
+
+
+def test_revoking_removes_the_network_and_both_overrides_on_the_next_generation(tmp_path):
+    config_dir = _world(tmp_path)
+    assert all(p.is_file() for p in _generate(config_dir))
+    _grant(config_dir, state="revoked")
+    assert not any(p.exists() for p in _generate(config_dir))
+
+
+def test_a_stopped_add_on_leaves_nothing_behind(tmp_path):
+    config_dir = _world(tmp_path)
+    assert all(p.is_file() for p in _generate(config_dir))
+    deployment = config_dir / "deployment.yaml"
+    doc = yaml.safe_load(deployment.read_text())
+    for addon in doc["addons"]:
+        addon["active"] = addon["name"] != "paperless"
+    deployment.write_text(yaml.safe_dump(doc))
+    assert not any(p.exists() for p in _generate(config_dir))
+
+
+def test_a_module_without_a_bridge_component_gets_no_link(tmp_path, capsys):
+    config_dir = _world(tmp_path)
+    compose = tmp_path / "addons-src" / "papaia-flow" / "docker-compose.yml"
+    doc = yaml.safe_load(compose.read_text())
+    del doc["services"]["provider-link"]
+    compose.write_text(yaml.safe_dump(doc))
+    assert not any(p.exists() for p in _generate(config_dir))
+    assert "has no service 'provider-link'" in capsys.readouterr().err
+
+
+def test_a_failure_of_the_lookup_is_a_warning_and_keeps_the_other_overrides(
+    tmp_path, capsys, monkeypatch
+):
+    from lib import addon_azp
+
+    config_dir = _world(tmp_path)
+
+    def fails(*_a, **_k):
+        raise TypeError("a broken declaration")
+
+    monkeypatch.setattr(addon_azp, "audiences", fails)
+    gen_override.generate_addon_join_overrides(config_dir, REAL_REPO)
+    assert "no add-on joins a link network" in capsys.readouterr().err
+    assert not gen_override.link_override_path(config_dir, "paperless", "papaia-flow").exists()
+    # What the run writes besides is still there.
+    assert any("logging" in p.name for p in (config_dir / "overrides" / "addons").iterdir())
+
+
+class _Docker:
+    """A fake `docker`: the containers of a project with their networks, and the labels of
+    each network (None: the network cannot be inspected)."""
+
+    def __init__(self, containers: dict[str, list[str]], labels: dict[str, dict | None]):
+        self.containers, self.labels, self.calls = containers, labels, []
+
+    def __call__(self, args: list[str], _timeout: float):
+        self.calls.append(args)
+        out, code = "", 0
+        if args[1] == "ps":
+            out = "".join(f"{c}\t{','.join(n)}\n" for c, n in self.containers.items())
+        elif args[1:3] == ["network", "inspect"]:
+            labels = self.labels.get(args[3])
+            if labels is None and args[3] not in self.labels:
+                code = 1
+            elif labels is None:
+                code = 1
+            else:
+                out = json.dumps(labels)
+        return type("Done", (), {"returncode": code, "stdout": out})()
+
+    def disconnected(self) -> list[tuple[str, str]]:
+        return [(a[3], a[4]) for a in self.calls if a[1:3] == ["network", "disconnect"]]
+
+
+def test_a_running_service_leaves_a_link_network_no_override_names(tmp_path):
+    config_dir = _world(tmp_path)
+    _generate(config_dir)
+    _grant(config_dir, state="revoked")
+    _generate(config_dir)
+    docker = _Docker({"paperless-mcp-1": ["papaia_default", LINK]},
+                     {LINK: {gen_override.LINK_LABEL: "papaia-flow:paperless"}})
+    left = gen_override.late_leaves(config_dir, "paperless", "paperless", docker)
+    assert left == [{"container": "paperless-mcp-1", "network": LINK}]
+    assert docker.disconnected() == [(LINK, "paperless-mcp-1")]
+
+
+def test_a_network_an_override_still_names_stays(tmp_path):
+    config_dir = _world(tmp_path)
+    _generate(config_dir)
+    docker = _Docker({"paperless-mcp-1": [LINK]}, {LINK: {gen_override.LINK_LABEL: "x:y"}})
+    assert gen_override.late_leaves(config_dir, "paperless", "paperless", docker) == []
+
+
+def test_the_networks_of_an_add_on_called_link_are_never_taken_for_links(tmp_path):
+    config_dir = tmp_path / "config"
+    config_dir.mkdir()
+    addon = tmp_path / "addons" / "link"
+    addon.mkdir(parents=True)
+    (config_dir / ".env").write_text("AUTH_PROVIDER=internal_keycloak\n")
+    (addon / "docker-compose.yml").write_text(yaml.safe_dump({
+        "services": {"web": {}},
+        "networks": {"net": {"name": "${PAPAIA_PROJECT:-papaia}-link-net"}, "data": {}},
+    }))
+    (config_dir / "deployment.yaml").write_text(yaml.safe_dump(
+        {"addons": [{"name": "link", "path": str(addon), "active": True}]}
+    ))
+    containers = {"link-web-1": ["papaia-link-net", "papaia-link-data", "link_data"]}
+    # Declared in its compose file: kept, whatever the labels say.
+    docker = _Docker(containers, {"papaia-link-net": {gen_override.LINK_LABEL: "x:y"}})
+    assert gen_override.late_leaves(config_dir, "link", "link", docker, repo_root=tmp_path) == []
+    # Not declared, but no label: not a generated link.
+    docker = _Docker(containers, {"papaia-link-data": {}})
+    assert gen_override.late_leaves(config_dir, "link", "link", docker, repo_root=tmp_path) == []
+    # A label that cannot be read: only the exact generated name counts.
+    docker = _Docker({"link-web-1": ["papaia-link-data", LINK]}, {})
+    left = gen_override.late_leaves(config_dir, "link", "link", docker, repo_root=tmp_path)
+    assert [x["network"] for x in left] == [LINK]
+
+
+# ── the uninstall removes what belongs to the add-on, and only that ─────────
+
+
+def test_removing_the_links_of_an_add_on_touches_no_other_add_on(tmp_path):
+    folder = tmp_path / "overrides" / "addons"
+    folder.mkdir(parents=True)
+    deployed = {"addons": [{"name": "acme"}, {"name": "papaia-flow"}, {"name": "other"}]}
+    own = [
+        folder / "docker-compose.acme-link-papaia-flow.override.yml",
+        folder / "docker-compose.acme-offer-other.override.yml",
+    ]
+    module_link = folder / "docker-compose.papaia-flow-offer-acme.override.yml"
+    module_link.write_text(yaml.safe_dump({"networks": {"papaia-link-x": {"external": True}}}))
+    kept = [
+        folder / "docker-compose.other-offer-papaia-flow.override.yml",
+        folder / "docker-compose.other-offer-acme.override.yml",  # a manifest's own join
+        folder / "docker-compose.other-ssl-cert.override.yml",
+    ]
+    for path in [*own, *kept]:
+        path.write_text(yaml.safe_dump({"networks": {"plain": {"external": True}}}))
+    removed = gen_override.remove_link_overrides(tmp_path, "acme", deployed)
+    assert removed == [module_link]
+    assert not any(p.exists() for p in [*own, module_link])
+    assert all(p.is_file() for p in kept)
+
+
+def test_uninstalling_the_add_on_keeps_the_offers_of_another_add_on(world, capsys):  # noqa: F811
+    assert cli_addon.cmd_addon_install(_args(world, accept_names=_hash(world, capsys))) == 0
+    folder = world["config"] / "overrides" / "addons"
+    folder.mkdir(parents=True, exist_ok=True)
+    own = folder / "docker-compose.acme-link-papaia-flow.override.yml"
+    other = folder / "docker-compose.other-offer-papaia-flow.override.yml"
+    own.write_text("services: {}\n")
+    other.write_text("services: {}\n")
+    assert cli_addon.cmd_addon_uninstall(_args(world, purge_data=False)) == 0
+    assert not own.exists() and other.is_file()
+
+
+def test_the_catalog_gives_the_bridge_an_https_address_under_the_service_name():
+    declared = {"service": "mcp", "port": 8443, "scheme": "https"}
+    services = {"mcp": {}}
+    assert catalog._address(declared, services, "x") == "https://mcp:8443/"
+    # Under a profile that reaches module services over TLS it is https under a name the
+    # server certificate covers, the service name here.
+    assert catalog._address(declared, services, "x", {"mcp": ("mcp",)}) == "https://mcp:8443/"
+
+
+def test_the_drift_check_matches_generated_link_files_by_their_names():
+    from lib import overlay_drift
+
+    def known(name, *registered):
+        return overlay_drift.legacy_generated(name, addons_folder=True, registered=registered)
+
+    both = ("papaia-flow", "paperless")
+    assert known("docker-compose.paperless-link-papaia-flow.override.yml", *both)
+    assert known("docker-compose.papaia-flow-offer-paperless.override.yml", *both)
+    # An add-on called `foo-link-bar` is no link of `foo`, although `foo` is installed too.
+    assert not known("docker-compose.foo-link-bar.override.yml", "foo", "foo-link-bar")
+    assert known("docker-compose.foo-link-baz.override.yml", "foo", "foo-link-bar")

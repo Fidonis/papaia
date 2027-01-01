@@ -3094,6 +3094,14 @@ def cmd_addon_uninstall(args: argparse.Namespace) -> int:
         config_dir / "overrides" / "addons" / f"docker-compose.{name}-join.override.yml"
     )
     join_override_file.unlink(missing_ok=True)
+    # Also the overrides of its links: its own offer and link overrides, and those a module
+    # has for a link to it. Exactly the files it owns or that were written for it.
+    for module_file in gen_override.remove_link_overrides(config_dir, name, deployed):
+        print(
+            f"NOTE: {module_file.name} is removed; the module's component stays on the network"
+            " of its link to the add-on until the next 'papaia-ctl start'",
+            file=sys.stderr,
+        )
     egress.override_path(config_dir, name).unlink(missing_ok=True)
 
     bundle_dir = config_dir / "addons" / name
@@ -3318,6 +3326,10 @@ def cmd_addon_late_joins(args: argparse.Namespace) -> int:
     project = deployment.addon_project_of(config_dir, Path(args.repo_root), args.name)
     if project is None:
         return 0
+    for left in gen_override.late_leaves(
+        config_dir, args.name, project, repo_root=Path(args.repo_root)
+    ):
+        print(f"{left['container']} left {left['network']}", file=sys.stderr)
     joins = gen_override.late_joins(config_dir, args.name, project)
     for service in sorted({join["service"] for join in joins}):
         print(service)

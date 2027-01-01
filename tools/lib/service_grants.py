@@ -600,7 +600,9 @@ def cmd_revoke(args: argparse.Namespace) -> int:
                person=pa.acting_person())
     except (pa.PairingError, rs.RealmSyncError) as exc:
         return _fail(exc)
-    print(f"revoked: {args.account} -> {args.audience}; the next realm sync removes it.")
+    print(f"revoked: {args.account} -> {args.audience}; the next realm sync removes it. A service"
+          " that joined a network of its own for this grant leaves it at the next"
+          " 'papaia-ctl start', which also ends what a token issued before still allows (240 s).")
     pa.refresh_catalog(config_dir, Path(args.repo_root))
     return 0
 
