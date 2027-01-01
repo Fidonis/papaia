@@ -421,7 +421,8 @@ with `papaia-ctl stop --profiles=lifecycle,memory` first).
 A release before 1.16.0 knows neither this journal nor that of the workplace. When one of them
 has entries since restore point R0, `papaia-ctl rollback` to such a release brings R0 back and
 then ends with exit 3 and `erasure probe failed`; it names the journals before it asks for
-confirmation. How to go on:
+confirmation. The same applies to the journal of the search server, which no release before
+1.17.0 knows. How to go on:
 [Löschprobe nach einem Rückweg](de/wiederherstellung.md#rückweg-nach-einem-upgrade).
 
 ### The journal of the workplace
@@ -485,6 +486,52 @@ the journal; `papaia-ctl recover-snapshot` applies it.
 
 A `rollback` to a release without this journal brings back what was deleted or erased there
 since the restore point; `rollback` says so before it asks for the confirmation.
+
+### The journal of the search server
+
+The search server (profile `rag`) holds each person's own documents in the collection
+`personal-<SHA-256 of sub>`. `person erase` removes it with the grants that name the person
+and writes an `erase_subject` entry into `erasure-journal/knowledge-base.jsonl`, the person
+as `subject_ref` only. No service writes or applies this journal: the search server has no
+erasure code, and `papaia-lifecycle` does not reach Qdrant. `papaia-ctl` does both
+([ADR 0058](adr/0058-apply-the-erasure-journal-of-the-search-server-from-the-host.md)). It is
+kept when the profiles `rag` and `lifecycle` are on, `PAPAIA_BACKUP_DIR` is set, the
+installation runs on one host and the pinned qdrant-mcp-rbac is 0.7.0 or newer.
+
+`restore`, `rollback` and `recover-snapshot` leave `erasure-replay` of `knowledge-base` due:
+every restore that writes `qdrant-storage`, whole or with `--only`, records it before it
+writes the volume. The volume is written only while the search server and `qdrant` are down:
+with `--no-restart` the restore stops them itself. `start` then stops `qdrant-mcp` and `qdrant-mcp-tls`, brings up `qdrant`
+alone and runs a script in a one-off container of the search server (standard library,
+Qdrant's api-key stays in the environment of the container):
+
+1. it names the subjects Qdrant holds data of (`user:` grants, `owner_sub` of each personal
+   collection),
+2. the host, which alone holds the key of the journal, keeps those whose `subject_ref` the
+   journal names,
+3. for each of them it removes the documents added up to the time of the entry, also one
+   without a time. A document added later stays. Where none stays, the collection, its entry
+   in the meta collection and the grants that name the person go. A grant carries no time, so
+   one given after the erasure to a person with no newer document goes too.
+
+Personal collections that hold no document and that no grant names are removed as well:
+nothing in them says whose they were, and the first document creates one again. The subjects
+pass between host and container on standard input and output only; no message or audit row
+names them. Docker keeps the output of a one-off container in its log until the container is
+removed, which `--rm` does at its end; after a run that was killed, remove a left-over
+`qdrant-mcp` run container. The counts are in the audit row of the step.
+
+While the step is due, or the journal cannot be used, `start` does not create `qdrant-mcp`
+and `qdrant-mcp-tls`, reports the search server as not started and exits 3; the rest of the
+core starts. A lost journal is restored from the mirror or the local copy, or the loss is
+recorded with `papaia-ctl stop --profiles=lifecycle,rag` and then `papaia-ctl
+erasure-journal accept-loss --module=knowledge-base --confirm`. The core start gate counts
+the entries in `epoch` and never waits for them.
+
+The journal holds what `person erase` removed. An erasure a collection administrator ran
+with the server's tool `erase_personal_data` is not in it, and neither is one run before the
+journal was kept: after restoring a point from before such an erasure, run `person erase`.
+After a returned VM or volume snapshot, `papaia-ctl recover-snapshot` applies the journal.
 
 ## Core start gate
 
