@@ -374,9 +374,30 @@ CREATED = "2026-11-22T10:00:00Z"
 
 def _probe(repo, config, target, **kw):
     return host_restore.erasure_probe(
-        config, repo, target, restore_point="P1", created_at=CREATED,
+        config, repo, target, restore_point="P1", manifest={"created_at": CREATED},
         correlation_id=CID, **kw,
     )
+
+
+@pytest.mark.parametrize(("at", "counted"), [
+    ("2026-11-22T09:59:59.999Z", 0),  # before the backup began
+    ("2026-11-22T10:00:00.000Z", 1),  # the very second it began
+    ("2026-11-22T10:03:00.000Z", 1),  # while it ran
+    ("2026-11-22T10:07:00.000Z", 1),  # the second it ended
+])
+def test_an_entry_counts_from_the_second_the_backup_of_the_point_began(tmp_path, at, counted):
+    repo, config, target = _probe_setup(tmp_path)
+    _write(target, "flow", [_line("flow", 1, at)])
+    manifest = {"id": "P1", "started_at": "2026-11-22T10:00:00Z",
+                "created_at": "2026-11-22T10:07:00Z", "addons": []}
+
+    result = host_restore.erasure_probe(
+        config, repo, target, restore_point="P1", manifest=manifest, correlation_id=CID)
+    # A release that has a probe and knows no journal of `flow`.
+    named = host_restore.failing_after_rollback(target, manifest, lambda _path: b"")
+
+    assert [(m.module, m.journaled) for m in result.modules] == [("flow", counted)]
+    assert named == ([("flow", 1)] if counted else [])
 
 
 def test_probe_counts_only_what_was_journaled_since_the_point(tmp_path):
