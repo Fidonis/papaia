@@ -419,8 +419,11 @@ def request_context(
     return found
 
 
-# How many `include:` levels of an add-on's compose file are followed.
+# How many `include:` levels and files of an add-on's compose file are followed, and how large
+# one of them may be: only regular files inside the add-on's folder.
 _INCLUDE_DEPTH = 8
+_INCLUDE_FILES = 64
+_COMPOSE_BYTES = 1024 * 1024
 
 
 def _read_compose(addon_path: Path) -> tuple[set[str] | None, str]:
@@ -429,17 +432,32 @@ def _read_compose(addon_path: Path) -> tuple[set[str] | None, str]:
     (`direct_ports.compose_document`, the loader the core uses for the compose files of
     add-ons) and `include:` is followed. (None, why) when they cannot be determined: a file
     that cannot be read or parsed, an `include:` that is no list, or one that names a file
-    that is not there, a remote one or a path with a variable."""
+    that is not there, is no regular file, lies outside the add-on's folder (symbolic links
+    resolved) or is too large, a remote one or a path with a variable."""
     services: set[str] = set()
     seen: set[Path] = set()
 
+    top = addon_path.resolve()
+
     def read(path: Path, depth: int) -> str:
-        real = path.resolve()
+        real = path.resolve()  # symbolic links followed: what counts is where the file is
         if real in seen:
             return ""
         seen.add(real)
         if depth > _INCLUDE_DEPTH:
             return f"`include` goes deeper than {_INCLUDE_DEPTH} files"
+        if len(seen) > _INCLUDE_FILES:
+            return f"`include` names more than {_INCLUDE_FILES} files"
+        if real != top and top not in real.parents:
+            return f"{path.name} is outside the folder of the add-on"
+        try:
+            info = real.stat()  # a stat never blocks, as opening a FIFO would
+        except OSError as exc:
+            return f"{path.name}: {exc.strerror or type(exc).__name__}"
+        if not stat.S_ISREG(info.st_mode):
+            return f"{path.name} is not a regular file"
+        if info.st_size > _COMPOSE_BYTES:
+            return f"{path.name} is larger than {_COMPOSE_BYTES} bytes"
         try:
             doc = direct_ports.compose_document(real)
         except (OSError, UnicodeDecodeError, yaml.YAMLError) as exc:
