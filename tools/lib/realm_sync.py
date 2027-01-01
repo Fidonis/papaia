@@ -115,7 +115,8 @@ What it manages:
 - the public keys of module clients (`client_keys[]` of a manifest, lib/client_keys.py):
   for each client the module owns and declares, `client-jwt` and exactly the public JWK
   set of the file the module wrote to its add-on configuration folder; a changed file is
-  applied on the next run or by `papaia-ctl realm keys apply <module>`;
+  applied on the next run or by `papaia-ctl realm keys apply <module>`. A file that is
+  refused, whatever its fault, counts as no key for that client; the run applies the rest;
 - the sign-in addresses of module clients (`client_addresses[]` of a manifest, addon_api
   18, lib/client_addresses.py): for each confidential client the module owns and declares,
   exactly the declared redirect URIs, web origin, post-logout redirects and back-channel
@@ -1685,10 +1686,12 @@ class ClientSpec:
     # private_key_jwt); None leaves the one Keycloak gives the client.
     authenticator: str | None = None
     # Declared in client_keys[]: the key file (for messages), the public keys Keycloak
-    # must hold (empty when the file is missing) and whether the file is missing.
+    # must hold (empty when there is no usable file), whether there is none (`key_missing`)
+    # and whether that is because the file is refused (`key_refused`).
     key_file: str | None = None
     jwks: list[dict] = field(default_factory=list)
     key_missing: bool = False
+    key_refused: bool = False
     # Issues tokens for persons and maps `person_id` itself (PERSON_ID_MAPPER).
     person_id: bool = False
 
@@ -3341,8 +3344,9 @@ def _plan_client_keys(
     read and checked here, before any write. A preferences reader (ADR 0046) is
     bearer-only until its pairing is approved: its declaration is checked like the others
     and returned, client -> (module, key file, public keys or None without a usable file).
-    A refused key file of a reader is a warning and counts as no key: the reader loses its
-    exchange, and the run applies the rest."""
+    A refused declaration refuses the run. A refused key file, whatever its fault, is a
+    warning and counts as no key: the client keeps no registered key (a reader loses its
+    exchange), and the run applies the rest."""
     readers: dict[str, tuple[str, str, list[dict] | None]] = {}
     for module in modules:
         if module.client_keys is None:
@@ -3386,23 +3390,22 @@ def _plan_client_keys(
                 try:
                     keys = ck.read_jwks(module.folder, decl.jwks_file, f"{label}, {decl.client}")
                 except Exception as exc:
-                    # Whatever the file holds: for a reader it must not stop the run.
+                    # Whatever the fault: the file counts as no key.
                     reason = (
                         str(exc)
                         if isinstance(exc, ck.ClientKeyError)
                         else f"{label}, {decl.client}: {decl.jwks_file} cannot be read"
                     )
-                    if not entry.prefs_reader:
-                        if isinstance(exc, ck.ClientKeyError):
-                            raise RealmSyncError(reason) from None
-                        raise
                     refused = True
-                    warnings.append(f"{reason}; the file is not used")
+                    warnings.append(
+                        f"{reason}; the file is not used and {decl.client} counts as having no key"
+                    )
             if keys is None and not refused:
                 notes.append(
                     f"{label}: no key file {decl.jwks_file} for {decl.client}; it cannot sign "
                     "in until the module writes its public keys there"
                 )
+            spec.key_refused = refused
             if entry.prefs_reader:
                 # Registered only with the pairing (`_set_up_prefs_reader`): the client
                 # stays bearer-only without it.
@@ -5229,15 +5232,17 @@ class _Reconciler(_Actions):
     # client keys ----------------------------------------------------------
     def client_key(self, spec: ClientSpec, current: dict) -> None:
         """Keycloak holds exactly the public keys of the client's declared key file, with
-        `client-jwt`. A missing file fails `--check`; the sync removes registered keys,
-        since none of them comes from a file any more (the client cannot sign in)."""
+        `client-jwt`. A missing or refused file fails `--check`; the sync removes registered
+        keys, since none of them comes from a file any more (the client cannot sign in)."""
+        absent = (
+            f"key file {spec.key_file} not used"
+            if spec.key_refused
+            else f"no key file {spec.key_file}"
+        )
         if spec.key_missing:
-            missing = Change(
-                "client", spec.client_id, f"no key file {spec.key_file}", "set_client_key",
-                KEY_EVENT,
-            )
+            missing = Change("client", spec.client_id, absent, "set_client_key", KEY_EVENT)
             if self.apply:
-                self._note(f"client {spec.client_id}: no key file {spec.key_file}")
+                self._note(f"client {spec.client_id}: {absent}")
             else:
                 self.report(missing)
         attributes = dict(current.get("attributes") or {})
@@ -5254,7 +5259,8 @@ class _Reconciler(_Actions):
         if registered == spec.jwks:
             action, operation = "key settings corrected", "set_client_key"
         elif spec.key_missing:
-            action, operation = "registered keys removed, no key file", "rotate_client_key"
+            why = "key file not used" if spec.key_refused else "no key file"
+            action, operation = f"registered keys removed, {why}", "rotate_client_key"
         elif not registered:
             action, operation = f"public key registered from {spec.key_file}", "set_client_key"
         else:
@@ -6779,9 +6785,11 @@ def write_report_inputs(call, tree: dict, config_dir: Path, repo_root: Path) -> 
 def apply_keys(tree: dict, config_dir: Path, repo_root: Path, module: str) -> int:
     """`papaia-ctl realm keys apply <module>`: register the current key files of the
     module's declared `client_keys` without a full sync. Every declaration is checked
-    as for `realm sync` first. 0: applied (or nothing to do), 1: Keycloak not reachable,
-    a client not created yet, or a preferences reader still set up that is no longer
-    allowed, 2: refused (nothing changed)."""
+    as for `realm sync` first. A refused key file counts as no key, as there: the keys
+    registered for its client are removed, and the other files are applied. 0: applied (or
+    nothing to do), 1: Keycloak not reachable, a client not created yet, a key file of the
+    module that is not used, or a preferences reader still set up that is no longer
+    allowed, 2: a declaration is refused (nothing changed)."""
     root = tree.get("", {})
     if root.get("AUTH_PROVIDER", "internal_keycloak") != "internal_keycloak":
         print("Client keys skipped: AUTH_PROVIDER is not internal_keycloak.", flush=True)
@@ -6844,6 +6852,8 @@ def apply_keys(tree: dict, config_dir: Path, repo_root: Path, module: str) -> in
                 master=MasterAdmin(base_url, ctx, admin_password).call,
             )
             clients = reconciler._clients()
+            # A client that is not ready does not keep the others from their keys.
+            incomplete = False
             for spec in specs:
                 current = clients.get(spec.client_id)
                 if current is None:
@@ -6853,7 +6863,8 @@ def apply_keys(tree: dict, config_dir: Path, repo_root: Path, module: str) -> in
                         file=sys.stderr,
                         flush=True,
                     )
-                    return 1
+                    incomplete = True
+                    continue
                 # `client_key` writes the whole client: only `realm sync` switches the
                 # exchange of a preferences reader on, with its policies and scope.
                 if spec.kind == PREFS_READER and (
@@ -6866,7 +6877,8 @@ def apply_keys(tree: dict, config_dir: Path, repo_root: Path, module: str) -> in
                         file=sys.stderr,
                         flush=True,
                     )
-                    return 1
+                    incomplete = True
+                    continue
                 reconciler.client_key(spec, current)
     except (RealmSyncError, sak.KeyFileError, TimeoutError, OSError) as exc:
         print(f"Client keys failed: {exc}", file=sys.stderr, flush=True)
@@ -6889,7 +6901,18 @@ def apply_keys(tree: dict, config_dir: Path, repo_root: Path, module: str) -> in
             file=sys.stderr,
             flush=True,
         )
-    if stale:
+    refused = [c for c in sorted([*idle, *(s.client_id for s in specs)])
+               if plan.clients[c].key_refused]  # fmt: skip
+    for client_id in refused:
+        # A reader that waits is set up by the sync alone, never by this command.
+        again = "run 'papaia-ctl realm sync'" if client_id in idle else "run this command again"
+        print(
+            f"Client keys incomplete: the key file of {client_id} is not used; fix it and "
+            f"{again}.",
+            file=sys.stderr,
+            flush=True,
+        )
+    if incomplete or stale or refused:
         return 1
     if not specs:
         print(
