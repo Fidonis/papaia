@@ -391,6 +391,8 @@ ATTACHABLE_SERVICES = {
     # registry alone (compat.NEVER_ATTACHABLE).
     "connect": ["connect"],
     "connect-db": ["connect"],
+    # The key service of the registry (ADR 0062); compat.NEVER_ATTACHABLE.
+    "connect-keyservice": ["connect-keyservice"],
     "connect-migrate": ["connect"],
     "firecrawl": ["web-search"],
     "firecrawl-nuq-postgres": ["web-search"],

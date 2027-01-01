@@ -391,6 +391,8 @@ NEVER_ATTACHABLE = frozenset(
         # The registry's database and the container holding its owner login (ADR 0021).
         "connect-db",
         "connect-migrate",
+        # The registry's key service: the registry alone reaches it (ADR 0062).
+        "connect-keyservice",
         # The edge's start gate check: only the proxy asks it (sicherheit §4.9 (2a)).
         "papaia-startgate-check",
         # The start gate's deletions in chat and gateway: papaia-lifecycle alone calls it.

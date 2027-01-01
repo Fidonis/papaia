@@ -18,6 +18,8 @@ SETUP_RAG_DOCLING_ARGS=()
 SETUP_ME_ARGS=()
 # The connection registry switch of the setup run in progress, same lifetime.
 SETUP_CONNECT_ARGS=()
+# The key service of the registry (profile connect-keyservice), same lifetime.
+SETUP_CONNECT_KEYSERVICE_ARGS=()
 # --model-gateway and --enable-litellm, same lifetime.
 SETUP_GATEWAY_ARGS=()
 # The chat switch of the setup run in progress, same lifetime.
@@ -105,6 +107,7 @@ cmd_setup() {
     SETUP_RAG_DOCLING_ARGS=()
     SETUP_ME_ARGS=()
     SETUP_CONNECT_ARGS=()
+    SETUP_CONNECT_KEYSERVICE_ARGS=()
     SETUP_GATEWAY_ARGS=()
     SETUP_LIBRECHAT_ARGS=()
     SETUP_ANSWERS_ARGS=()
@@ -212,6 +215,8 @@ cmd_setup() {
             --me-account-url=*) me_account_url="${1#*=}" ;;
             --connect) connect="true" ;;
             --no-connect) connect="false" ;;
+            --connect-key-service) SETUP_CONNECT_KEYSERVICE_ARGS=(--enable-connect-key-service=true) ;;
+            --no-connect-key-service) SETUP_CONNECT_KEYSERVICE_ARGS=(--enable-connect-key-service=false) ;;
             --smtp) smtp="true" ;;
             --no-smtp) smtp="false" ;;
             --smtp-host=*) smtp_host="${1#*=}" ;;
@@ -1594,6 +1599,9 @@ _run_setup_py() {
     fi
     if [ "${#SETUP_CONNECT_ARGS[@]}" -gt 0 ]; then
         extra+=(${SETUP_CONNECT_ARGS[@]+"${SETUP_CONNECT_ARGS[@]}"})
+    fi
+    if [ "${#SETUP_CONNECT_KEYSERVICE_ARGS[@]}" -gt 0 ]; then
+        extra+=(${SETUP_CONNECT_KEYSERVICE_ARGS[@]+"${SETUP_CONNECT_KEYSERVICE_ARGS[@]}"})
     fi
     if [ "${#SETUP_GATEWAY_ARGS[@]}" -gt 0 ]; then
         extra+=(${SETUP_GATEWAY_ARGS[@]+"${SETUP_GATEWAY_ARGS[@]}"})

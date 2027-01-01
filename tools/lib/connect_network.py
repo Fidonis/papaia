@@ -25,7 +25,9 @@ The override `overrides/docker-compose.connect-net.override.yml` carries two thi
     `AUTH_PROVIDER` is `internal_keycloak`;
   - the installation has a key address (`OIDC_JWKS_URL` is not empty);
   - the master key is held inside the host (`CONNECT_KEY_PROVIDER` is `file`, `pkcs11` or
-    unset; any other value leaves the route open).
+    unset, or it is `openbao` and the key service of the profile `connect-keyservice` runs on
+    this host, so the registry reaches it on a network of its own with no route out; an
+    `openbao` the operator runs elsewhere leaves the route open, as does any other value).
 
   Whether the registry's redeemer uses the proxy, the core cannot know: if it does not,
   redeeming fails closed once the route is closed.
@@ -39,7 +41,7 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
-from . import common, connect_env, egress
+from . import common, connect_env, connect_keys, egress
 
 PROFILE = "connect"
 SERVICE = "connect"
@@ -58,10 +60,16 @@ JWKS_VARIABLE = "CONNECT_OIDC_JWKS_URL"
 PROVIDER_KEY = "CONNECT_KEY_PROVIDER"
 # Key providers that hold the master key inside this host.
 LOCAL_KEY_PROVIDERS = ("", "file", "pkcs11")
+# The provider that is local only while the core runs the key service itself.
+LOCAL_KEY_SERVICE_PROVIDER = "openbao"
 
 # Names the registry reaches inside the stack, never through the proxy: itself, the identity
-# provider, the audit ingest and its database. (The database client does not use HTTP.)
-NO_PROXY = ("localhost", "127.0.0.1", "::1", "keycloak", "papaia-audit", "connect-db")
+# provider, the audit ingest, its database and its key service. (The database client does not
+# use HTTP.)
+NO_PROXY = (
+    "localhost", "127.0.0.1", "::1", "keycloak", "papaia-audit", "connect-db",
+    "connect-keyservice",
+)  # fmt: skip
 
 
 def project(env: dict[str, str]) -> str:
@@ -97,6 +105,16 @@ def image_reads_jwks(repo_root: Path | None = None) -> bool:
     return isinstance(reads, list) and JWKS_VARIABLE in reads
 
 
+def _key_provider_local(config_dir: Path, env: dict[str, str]) -> bool:
+    """Whether the master key is held inside this host: key files or a token in a hardware
+    module, or the key service this core runs (lib/connect_keys.py)."""
+    # As Compose resolves it for the registry: the root .env wins over its own.
+    provider = env.get(PROVIDER_KEY, _connect_env(config_dir).get(PROVIDER_KEY, ""))
+    if provider in LOCAL_KEY_PROVIDERS:
+        return True
+    return provider == LOCAL_KEY_SERVICE_PROVIDER and connect_keys.enabled(config_dir)
+
+
 def route_closed(config_dir: Path, *, reads_jwks: bool | None = None) -> bool:
     """Whether the registry's network is made internal on this host (see the module text)."""
     env = common.parse_env_file(config_dir / ".env")
@@ -106,9 +124,7 @@ def route_closed(config_dir: Path, *, reads_jwks: bool | None = None) -> bool:
         and IDENTITY_PROVIDER in _host_profiles(env)
         and env.get("AUTH_PROVIDER", "internal_keycloak") == "internal_keycloak"
         and bool(env.get("OIDC_JWKS_URL", "").strip())
-        # As Compose resolves it for the registry: the root .env wins over its own.
-        and env.get(PROVIDER_KEY, _connect_env(config_dir).get(PROVIDER_KEY, ""))
-        in LOCAL_KEY_PROVIDERS
+        and _key_provider_local(config_dir, env)
     )
 
 

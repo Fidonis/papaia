@@ -179,10 +179,19 @@ KEY_VOLUMES: dict[str, str] = {
     "papaia-erasure": "local copy of the erasure journal; the journal is kept at the target",
     # The workplace (lib/core_journal.py).
     "work-erasure": "local copy of the erasure journal; the journal is kept at the target",
+    # The registry's token for its key service (lib/connect_keys.py): a restored one is
+    # expired or revoked, and `connect-keys bootstrap --token-only` makes a new one.
+    "connect-keyservice-token": "service token of the registry for its key service",
 }
 # The copy of the revocation list the add-ons read: papaia-lifecycle writes it again every
 # 15 s, and it names persons, so no archive needs it.
 EXCLUDED_CORE_VOLUMES = frozenset(KEY_VOLUMES) | {"papaia-revocations"}
+# Volumes of an optional profile that a backup takes like any other core volume, but only where
+# they exist. They are not in the list of declared volumes (`resolve_core_volumes`), so the plan
+# of an installation without the profile lists nothing for them, skipped or otherwise; the
+# project label finds the volume where it exists, and the owner record (`module:connect`) is
+# known all the same. The store of the connection registry's key service (docs/connect-keys.md).
+PROFILE_ONLY_VOLUMES = frozenset({"connect-keyservice"})
 
 
 # The database of papaia-audit (src/infra/audit/docker-compose.yml), without the project prefix.
@@ -275,7 +284,11 @@ def resolve_core_volumes(repo_root: Path) -> list[str]:
     volumes: list[str] = []
     for compose_path in compat.compose_files(root_compose):
         for key in _top_level_volumes(compose_path):
-            if key not in volumes and key not in EXCLUDED_CORE_VOLUMES:
+            if (
+                key not in volumes
+                and key not in EXCLUDED_CORE_VOLUMES
+                and key not in PROFILE_ONLY_VOLUMES
+            ):
                 volumes.append(key)
     return volumes
 
@@ -365,7 +378,7 @@ def resolve_core_volume_owners(repo_root: Path) -> dict[str, VolumeOwner]:
     root_compose = repo_root / "src" / "docker-compose.yml"
     if not root_compose.is_file():
         return {}
-    declared = set(resolve_core_volumes(repo_root))
+    declared = set(resolve_core_volumes(repo_root)) | PROFILE_ONLY_VOLUMES
     services: dict[str, list[str]] = {}
     modules: dict[str, list[str]] = {}
     profiles: dict[str, list[str]] = {}

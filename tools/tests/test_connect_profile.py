@@ -43,6 +43,8 @@ REPO = Path(__file__).resolve().parents[2]
 PROFILE_DIR = REPO / "src" / "infra" / "connect"
 COMPOSE = PROFILE_DIR / "docker-compose.yml"
 SERVICES = {"connect", "connect-migrate", "connect-db"}
+# The optional key service of the registry, a profile of its own (tests/test_connect_keys.py).
+KEY_SERVICE = "connect-keyservice"
 CONSUMER_NET = "papaia-connect-net"
 DB_NET = "papaia-connect-db-net"
 
@@ -74,7 +76,8 @@ def test_the_root_compose_includes_the_profile():
 
 
 def test_three_services_of_one_module_on_the_profile_with_pinned_images():
-    services = _compose()["services"]
+    services = {n: b for n, b in _compose()["services"].items() if n != KEY_SERVICE}
+    assert set(_compose()["services"]) == SERVICES | {KEY_SERVICE}
     assert set(services) == SERVICES
     for name, body in services.items():
         assert body["profiles"] == ["connect"], name
@@ -146,7 +149,7 @@ def test_the_key_volume_is_mounted_by_the_registry_alone():
         if isinstance(entry, str) and entry.split(":", 1)[0] == "connect-keys"
     }
     assert mounting == {"connect"}
-    assert set(_compose()["volumes"]) == {"connect-db", "connect-keys"}
+    assert set(_compose()["volumes"]) == {"connect-db", "connect-keys", "connect-keyservice"}
 
 
 def test_add_ons_may_attach_the_registry_but_never_its_database():
@@ -350,7 +353,8 @@ def test_the_module_owns_its_settings_and_its_data_together():
 
 def test_the_registry_is_one_service_of_the_topology():
     spec = topology.CATALOGUE["connect"]
-    assert spec.profiles == ("connect",)
+    # the optional key service of the registry belongs to the same module
+    assert spec.profiles == ("connect", "connect-keyservice")
     assert spec.env_dirs == ("infra/connect",)
     assert "connect" in topology.CONTROLLER_ONLY
 

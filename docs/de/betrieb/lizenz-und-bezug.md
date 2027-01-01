@@ -93,6 +93,7 @@ Abschnitt 8.
 | nuq-postgres von Firecrawl (`ghcr.io/firecrawl/nuq-postgres`) | PostgreSQL | ja | nein | keine |
 | Redis (`redis`) | AGPL-3.0 gewählt (angeboten: RSALv2, SSPLv1, AGPLv3) | ja | nein | unverändert betreiben; nur für Firecrawl |
 | RabbitMQ (`rabbitmq`) | MPL-2.0 | ja | nein | unverändert betreiben; nur für Firecrawl |
+| OpenBao (`openbao/openbao`) | MPL-2.0 | ja | nein | unverändert betreiben; nur mit dem Profil `connect-keyservice` (Schlüsseldienst des Verbindungsregisters) |
 | SearXNG (`searxng/searxng`) | AGPL-3.0 | ja | nein | unverändert betreiben; Quellangebot (Abschnitt 6) |
 | Caddy (Studio) | Apache-2.0 | ja | nein | keine |
 | Valkey (Studio, Add-ons) | BSD-3-Clause | ja | nein | keine |

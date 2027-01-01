@@ -52,6 +52,7 @@ from . import (
     cli_addon,
     cli_catalog,
     cli_changes,
+    cli_connect_keys,
     cli_node,
     cli_overlay,
     cli_pki,
@@ -60,6 +61,7 @@ from . import (
     cluster_data,
     common,
     compat,
+    connect_keys,
     core_journal,
     ctl_runtime,
     defaults,
@@ -587,6 +589,7 @@ def cmd_setup(args: argparse.Namespace) -> int:
     runtime_before = localai_native.runtime(tree.get("", {})) if not fresh_init else ""
     native_before = not fresh_init and _native_wanted(tree.get("", {}))
     rag_was_enabled = "rag" in tree.get("", {}).get("COMPOSE_PROFILES", "").split(",")
+    key_service_was_on = connect_keys.PROFILE in common.cluster_profiles(tree.get("", {}))
     smtp_was_enabled = "smtp" in tree.get("", {}).get("COMPOSE_PROFILES", "").split(",")
     # Taken out of the environment so nothing started later inherits it. An empty
     # value means "keep the stored password" (--smtp-no-auth drops it).
@@ -627,6 +630,7 @@ def cmd_setup(args: argparse.Namespace) -> int:
         enable_me=common.tristate(args.enable_me),
         me_account_url=args.me_account_url,
         enable_connect=common.tristate(args.enable_connect),
+        enable_connect_key_service=common.tristate(args.enable_connect_key_service),
         voice_variant=args.voice_variant or None,
         enable_smtp=common.tristate(args.enable_smtp),
         smtp_host=args.smtp_host,
@@ -682,6 +686,7 @@ def cmd_setup(args: argparse.Namespace) -> int:
         tree = resolve.resolve_knowledge_map(tree, setup_args)
         tree = resolve.resolve_memory(tree, setup_args)
         tree = resolve.resolve_connect(tree, setup_args)
+        tree = resolve.resolve_connect_key_service(tree, setup_args)
         tree = resolve.resolve_smtp(tree, setup_args)
         tree = resolve.resolve_reranker_model(tree, setup_args)
         tree = resolve.resolve_core_profiles(tree)
@@ -702,6 +707,19 @@ def cmd_setup(args: argparse.Namespace) -> int:
     except resolve.SetupError as exc:
         print(f"ERROR: {exc}", file=sys.stderr)
         return 3
+    # The key service is switched on only for a registry that has not run with key files,
+    # and off only where no store would be stranded; both are read from Docker.
+    key_service_now = connect_keys.PROFILE in common.cluster_profiles(tree.get("", {}))
+    if key_service_now != key_service_was_on:
+        project = tree.get("", {}).get("COMPOSE_PROJECT_NAME") or "papaia"
+        try:
+            if key_service_now:
+                connect_keys.refuse_existing_data(project)
+            else:
+                connect_keys.refuse_switch_off(project)
+        except connect_keys.KeyServiceError as exc:
+            print(f"ERROR: {exc}. Nothing was changed.", file=sys.stderr)
+            return 3
     for warning in km_warnings + resolve.knowledge_map_problems(tree) + me_warnings:
         print(f"WARNING: {warning}", file=sys.stderr)
 
@@ -5552,7 +5570,8 @@ def cmd_doctor(args: argparse.Namespace) -> int:
         if only:
             # `doctor lifecycle`: the named checks only; the others do not run.
             doctor.parse_skip(only)
-            skip = [n for n in (*doctor.CHECK_NAMES, *doctor.DISTRIBUTED_CHECK_NAMES)
+            skip = [n for n in (*doctor.CHECK_NAMES, *doctor.DISTRIBUTED_CHECK_NAMES,
+                                *doctor.OPTIONAL_CHECK_NAMES)
                     if n not in only or n in (skip or [])]
         if topology.is_distributed(config_dir):
             report = cluster.run_doctor(cluster.load(config_dir, repo_root), skip=skip)
@@ -5916,6 +5935,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_setup.add_argument("--enable-me", choices=["true", "false"], default=None)
     p_setup.add_argument("--me-account-url", default=None)
     p_setup.add_argument("--enable-connect", choices=["true", "false"], default=None)
+    p_setup.add_argument("--enable-connect-key-service", choices=["true", "false"], default=None)
     p_setup.add_argument("--enable-smtp", choices=["true", "false"], default=None)
     p_setup.add_argument("--smtp-host", default=None)
     p_setup.add_argument("--smtp-port", default=None)
@@ -5973,6 +5993,7 @@ def build_parser() -> argparse.ArgumentParser:
     prerelease_anchor.add_parsers(sub)
     module_offer.add_parsers(sub)
     cli_pki.add_parsers(sub)
+    cli_connect_keys.add_parsers(sub)
     cli_setup_round.add_parsers(sub)
 
     p_cluster_start = sub.add_parser("cluster-start")

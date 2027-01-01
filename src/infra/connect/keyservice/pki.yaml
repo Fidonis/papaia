@@ -1,0 +1,11 @@
+# The certificate the key service of the connection registry requests from the platform PKI
+# (docs/pki.md): a server certificate for https://connect-keyservice:8200, issued while the
+# profile `connect-keyservice` is on into $PAPAIA_CONFIG_DIR/pki/core/connect-keyservice/,
+# readable by the image's user (100).
+profile: connect-keyservice
+pki:
+  services:
+    - name: connect-keyservice
+      uid: 100
+      server:
+        dns: [connect-keyservice]
