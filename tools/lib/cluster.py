@@ -28,6 +28,7 @@ stays 1.
 from __future__ import annotations
 
 import json
+import os
 import sys
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -463,6 +464,9 @@ def start(
         code = _run(cluster, name, ["compose-up", *services])
         if code != 0:
             return _stopped("start", name, services, code)
+    # For the move of `upgrade` (lib/sh/upgrade.sh), as `start` does on one host.
+    if marker := os.environ.get("PAPAIA_STARTED_MARKER"):
+        Path(marker).touch()
     keys_left = _model_keys(cluster, names, addons=addons)
     # In a container (papaia-manager and its runners) a hook on the controller reaches the
     # stack over its network; on the host this does nothing.

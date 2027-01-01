@@ -112,5 +112,8 @@
 #      `networks.isolated` may name it, `http://model-gateway:4000` answers on every add-on
 #      network the core attaches the gateway to, and `PAPAIA_MODEL_GATEWAY_URL` carries its
 #      address (ADR 0026 addendum, docs/model-gateway.md)
-current=32
+#   33  `networks.egress.operator_hosts`: frames of the form `*.<suffix>` inside which the operator
+#      names exact hosts for the add-on's allow list (`security/egress-operator-hosts.yaml`,
+#      port 443; ADR 0054, docs/egress.md)
+current=33
 min=1

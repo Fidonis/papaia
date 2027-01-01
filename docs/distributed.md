@@ -197,16 +197,18 @@ administration UI needs, are written by `start` and `agentgateway-ui-keys` from 
 sign-in address, so `agentgateway.<domain>` and the sign-in address have to resolve on the
 controller.
 
-**Switching.** Run `papaia-ctl model-gateway migrate-report` while LiteLLM still runs: it lists
-what LiteLLM keeps in its database and agentgateway does not read. Then
+**Switching.** The upgrade from 1.16
+[moves the installation](model-gateway.md#the-move-at-the-upgrade-from-116) when LiteLLM holds
+nothing agentgateway would leave behind. By hand: run `papaia-ctl model-gateway migrate-report`
+while LiteLLM still runs; it lists what LiteLLM keeps in its database and agentgateway does not
+read, and `--write` takes over the models and keys that can move. Then
 `papaia-ctl setup --model-gateway=agentgateway` and `papaia-ctl start`, with no `stop` in
 between: the nodes do not know the services of the other gateway before that start. With a
 reverse proxy of your own, `setup` also needs `--gateway-forwards-removed`
 ([the public address](model-gateway.md#the-public-address)). The start
 removes the containers of LiteLLM from its node; its database, its volume and its keys stay, and
 restore points keep the volume. `setup --model-gateway=litellm` and `start` go back. Each
-gateway has its own database, so what one recorded is not in the other. An upgrade from a
-release before offers the same switch.
+gateway has its own database, so what one recorded is not in the other.
 
 **What a distributed installation does not have with either gateway:**
 

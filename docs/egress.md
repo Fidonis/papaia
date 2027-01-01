@@ -20,7 +20,9 @@ service --> egress network of its add-on --> papaia-egress --> [corporate proxy]
   `host:port` is on the allow list of the add-on whose egress network it arrived on, and the
   connecting container sits in the subnet of that network (a container elsewhere that routes to
   the proxy's address on another add-on's network is refused as an unknown source). Host names
-  are compared exactly (no wildcards); an IP address only matches the same address.
+  are compared exactly (no wildcards); an IP address only matches the same address. The list is
+  the add-on's manifest and the exact hosts the operator set inside the frame of the manifest
+  ([Operator hosts](#operator-hosts-operators)).
 - **Protected hosts win.** Hosts in `$PAPAIA_CONFIG_DIR/security/protected-hosts.yaml` are
   refused for every source, whatever an allow list says. Names are compared by name and by the
   addresses they resolve to; address ranges cover every address in them. See
@@ -76,6 +78,8 @@ networks:
     allow:
       - host: api.example.org
         ports: [443]
+    operator_hosts:            # optional (addon_api 33), see "Operator hosts" below
+      - "*.example.org"
 ```
 
 The render checks the declaration and stops, naming the add-on, when
@@ -92,10 +96,16 @@ The render checks the declaration and stops, naming the add-on, when
   created elsewhere, `external: true`, is refused too): otherwise the add-on's services would
   reach the outside around the proxy;
 - an allowed host is a single label (a service name inside the stack), starts with `egress-`
-  or `papaia-`, or ends in `.docker.internal` or `.localhost`.
+  or `papaia-`, or ends in `.docker.internal` or `.localhost`;
+- an entry of `operator_hosts` is not a frame (`*.` and a suffix of at least two labels, in lower
+  case, without a trailing dot, an address, a port or a path) or the suffix lies in the
+  namespace of the stack or of the Docker host.
 
 The declaration belongs to add-on contract generation 7: a core below it would install the
-add-on with the declaration unread, so `addon check` reports such a core as incompatible.
+add-on with the declaration unread, so `addon check` reports such a core as incompatible;
+`operator_hosts` belongs to generation 33. An add-on that declares it lists
+`requires.addon_api: [33]` and no older generation: with `[7, 33]` or without `requires` the check
+lets an older core pass, whose render then stops at the unknown field, for every add-on.
 
 `papaia-ctl` then:
 
@@ -202,6 +212,70 @@ manager, Qdrant, the reverse proxy's admin port) becomes reachable through the e
 narrowest range that holds the target, or list the host's addresses in
 `security/protected-hosts.yaml`, which wins over every opened range.
 
+## Operator hosts (operators)
+
+Some add-ons reach hosts that depend on the installation and so cannot be in a manifest, for
+example `<tenant>.sharepoint.com` and `<tenant>-my.sharepoint.com` of a Microsoft 365 tenant. For
+these the operator names exact hosts per add-on, and the add-on has to allow it:
+
+1. The manifest declares a **frame** under `networks.egress.operator_hosts`, for example
+   `"*.sharepoint.com"`. A frame is `*.` and a suffix of at least two labels in lower case, not ending in a number; it
+   takes in exactly one label below the suffix (`contoso.sharepoint.com`, not `sharepoint.com` and
+   not `a.b.sharepoint.com`). An add-on without a frame gets no operator host, whatever the file
+   says. A frame alone opens nothing.
+2. The operator lists the hosts in `$PAPAIA_CONFIG_DIR/security/egress-operator-hosts.yaml`. The
+   render does not create the file; without it nothing changes:
+
+```yaml
+- name: contoso
+  hosts: [contoso.sharepoint.com, contoso-my.sharepoint.com]
+  addons: [my-addon]
+```
+
+| Field | Meaning |
+|---|---|
+| `name` | Short name, lower case (`a-z`, `0-9`, `-`, `_`, `.`) |
+| `hosts` | Exact host names in lower case without a trailing dot, at most 256. No wildcard, address, port, scheme or path; the rules of an allowed host apply (at least two labels, not `egress-*`, `papaia-*`, `*.docker.internal`, `*.localhost`). Required, not empty |
+| `addons` | The add-ons the hosts are for; each host must lie in a frame of every active add-on named. Required, not empty |
+
+The render adds each host to the allow list of the add-on with port 443 (a host the manifest
+lists already gets 443 next to its ports) and stops, naming the file, the entry, the host and the
+add-on, when
+
+- an active add-on named in the file declares no frame, or a host lies outside every frame of it;
+- an entry is malformed: unknown field, wildcard, address, port, scheme, upper case, trailing dot,
+  an empty or too long list, or a name whose last label is a number (`127.1`, `0x7f.0.0.1`), which
+  a resolver reads as an address.
+
+A host that is one of the names in `security/protected-hosts.yaml` (compared in normal form) is
+not added: the render warns and goes on, so that the protected list reaches the proxy.
+
+Like every unusable declaration, an error in the file or in the frame of one add-on stops the whole
+render; the message names the file or the add-on. The configuration and the attachments rendered
+before stay in force until it is fixed, so **a host taken out of the file stays reachable as long
+as the file or a frame has an error**. `addon install`, `addon upgrade` and `addon rollback` check
+the frames of the version they are about to register and refuse one that does not take in a listed
+host, before anything changes. The way back that `addon upgrade` takes itself when an image of the
+new version may not start is not held by this: it returns to the version the containers still run,
+and the configuration is rendered again only by a `papaia-ctl start` after the host is taken out of
+the file.
+
+Entries for add-ons that are not installed or not active are checked for form and otherwise
+ignored, so an uninstall never stops the exit of the others; a name that is not installed at all
+(usually a typo) also gets a warning on the render. After editing the file run `papaia-ctl start`
+(or any `addon` command) and check that it succeeds; the proxy applies the change within five
+seconds of the render.
+
+The protected hosts still win. The render compares names only, so a protected system listed by
+its address stays protected through the proxy, which checks the addresses behind every name
+(see [Protected hosts](#protected-hosts-operators)); an internal address behind an operator host is
+refused as for any other host unless the operator opened its range for the add-on
+([Internal targets](#internal-targets-operators)). The one exception is the one of every
+allowed name: with a corporate proxy, a name that does not resolve inside the stack is checked by
+name only and goes on to the corporate proxy ([Corporate proxy](#corporate-proxy)). An operator host is no wildcard: the add-on
+reaches the names listed and no others in the frame. Reasoning and alternatives:
+[ADR 0054](adr/0054-let-the-operator-set-exact-egress-hosts-inside-a-frame-the-add-on-declares.md).
+
 ## Corporate proxy
 
 When the outside is only reachable through a proxy of the company network, set in
@@ -274,7 +348,8 @@ gets `405` for anything but `CONNECT`.
   ftp, smb and imap, [rag.md](rag.md#the-ingesters-way-out)). Plain-HTTP proxying for
   add-ons and clients that cannot open a tunnel (for example SMTP from Postfix) do not go
   through this service.
-- The allow lists come from the add-on manifests. The core sources are the model gateways
+- The allow lists come from the add-on manifests, plus the exact hosts the operator sets inside a
+  frame the manifest declares ([Operator hosts](#operator-hosts-operators)). The core sources are the model gateways
   (`litellm`, and `agentgateway` with that profile) while a model route leaves the stack
   ([model-gateway.md](model-gateway.md#an-inference-host-of-your-own),
   [hosted-test-model.md](hosted-test-model.md)), and the RAG ingester (`papaia-rag`), whose list is rendered from its job catalog

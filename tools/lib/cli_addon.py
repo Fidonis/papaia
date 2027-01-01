@@ -592,6 +592,18 @@ def _name_disclosure(name: str, addon_path: Path, digest: str) -> list[str]:
     return lines if declared else [*lines, "    no role, service account or audience"]
 
 
+def _operator_hosts_refuse(config_dir: Path, name: str, manifest: dict) -> bool:
+    """Refuse a version whose frames do not take in the egress hosts the operator listed for
+    the add-on (`egress.operator_hosts_refusal`): the render after the registration has
+    moved would stop. For `addon install`, `addon upgrade` and `addon rollback`."""
+    reason = egress.operator_hosts_refusal(config_dir, name, manifest)
+    if reason is None:
+        return False
+    print(f"ERROR: addon '{name}' is refused: {reason}.", file=sys.stderr)
+    print("Nothing was changed; deployment.yaml is unchanged.", file=sys.stderr)
+    return True
+
+
 def _declaration_refuses(
     name: str, addon_path: Path, manifest: dict, deployed: dict, repo_root: Path,
     config_dir: Path,
@@ -1271,6 +1283,8 @@ def _addon_install(args: argparse.Namespace, held: contextlib.ExitStack) -> int:
     # Every install, also of a registered directory: another add-on may have taken an id
     # or gone since.
     if _presets_refuse(config_dir, repo_root, deployed, name, addon_path, manifest):
+        return 2
+    if _operator_hosts_refuse(config_dir, name, manifest):
         return 2
 
     node = getattr(args, "node", None)
@@ -1987,6 +2001,8 @@ def _upgrade_candidate(args: argparse.Namespace) -> tuple[dict, addon_upgrade.Ca
         candidate.new_manifest,
     ):
         return None
+    if _operator_hosts_refuse(Path(args.config_dir), args.name, candidate.new_manifest):
+        return None
     return deployed, candidate
 
 
@@ -2385,6 +2401,12 @@ def _rollback_target(args: argparse.Namespace) -> tuple[dict, dict, Path, dict] 
         addon_path=target, person_policies=_person_policies(Path(args.config_dir)),
     ):
         return None
+    # An upgrade that failed goes back to the version its containers still run, whatever the
+    # operator hosts file lists (_addon_rollback_apply then leaves the render out).
+    if not getattr(args, "automatic", False) and _operator_hosts_refuse(
+        Path(args.config_dir), args.name, manifest
+    ):
+        return None
     return deployed, entry, target, manifest
 
 
@@ -2525,7 +2547,18 @@ def _addon_rollback_apply(args: argparse.Namespace, held: contextlib.ExitStack) 
     else:
         _record_way_back(config_dir, repo_root, args.name, target, manifest, kept)
     deployment.save(config_dir, deployed)
-    _render_integration(config_dir, repo_root)
+    # The way back of a failed upgrade to a version whose frames do not take a listed host:
+    # the render would stop, so it is left to the start after the file is corrected. The way
+    # back itself is done; failing here would report it as not done.
+    unrendered = (
+        egress.operator_hosts_refusal(config_dir, args.name, manifest) if automatic else None
+    )
+    if unrendered is None:
+        _render_integration(config_dir, repo_root)
+    else:
+        print(f"WARNING: addon '{args.name}': {unrendered}.", file=sys.stderr)
+        print("The configuration was not rendered again; correct the file, then run"
+              " 'papaia-ctl start'.", file=sys.stderr)
     _print_image_pins(pins)
     print(f"Addon rolled back: {args.name} {old_version} -> {entry.get('version') or 'unknown'}")
     return 0
