@@ -2054,6 +2054,21 @@ def _upgrade_candidate(args: argparse.Namespace) -> tuple[dict, addon_upgrade.Ca
     return deployed, candidate
 
 
+def _pki_refuses(args: argparse.Namespace, candidate: addon_upgrade.Candidate) -> bool:
+    """The new version is judged as an install is (docs/pki.md): its request against its
+    compose file and the names the core and the other add-ons hold, and its services against
+    their requests. The add-on being upgraded gives way."""
+    config_dir = Path(args.config_dir)
+    refusal = pki.addon_refusal(
+        args.name, candidate.new_manifest, common.parse_env_file(config_dir / ".env"),
+        addon_path=candidate.new_path, config_dir=config_dir, repo_root=Path(args.repo_root),
+        newcomer=True,
+    )
+    if refusal:
+        print(f"ERROR: addon '{args.name}': {refusal}", file=sys.stderr)
+    return refusal is not None
+
+
 def cmd_addon_upgrade_plan(args: argparse.Namespace) -> int:
     return _with_names(args, _addon_upgrade_plan)
 
@@ -2088,13 +2103,7 @@ def _addon_upgrade_plan(args: argparse.Namespace, held: contextlib.ExitStack) ->
         addon_path=candidate.new_path,
         person_policies=_person_policies(Path(args.config_dir)),
     )
-    # A service of the new version must not carry the name of a certificate request of the core
-    # or of another add-on (docs/pki.md); the add-on being upgraded gives way.
-    conflict = pki.newcomer_refusal(
-        args.name, candidate.new_path, Path(args.config_dir), Path(args.repo_root)
-    )
-    if conflict:
-        print(f"ERROR: addon '{args.name}': {conflict}", file=sys.stderr)
+    if _pki_refuses(args, candidate):
         return 2
     plan = addon_upgrade.build_plan(candidate, Path(args.config_dir))
     plan["compat"] = _compat_json(result)
@@ -2303,6 +2312,8 @@ def _addon_upgrade_apply(args: argparse.Namespace, held: contextlib.ExitStack) -
         name, candidate.new_manifest, deployed, repo_root, force=args.force, dependents=True,
         addon_path=candidate.new_path, person_policies=_person_policies(config_dir),
     ):
+        return 2
+    if _pki_refuses(args, candidate):
         return 2
     # Once more, as the gate: a restore point was taken in between.
     _, refusal = _data_refusal(
