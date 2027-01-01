@@ -230,7 +230,7 @@ gateway has its own database, so what one recorded is not in the other.
 A route to a [declared inference host](model-gateway.md#an-inference-host-of-your-own) works on
 whichever node the gateway runs. With the gateway on the controller it leaves through the exit
 there. With the gateway on another node, as in the presets, that node runs a `papaia-egress` of
-its own ([ADR 00XX](adr/00XX-run-a-second-exit-on-the-node-of-a-remote-model-gateway.md)): the
+its own ([ADR 0059](adr/0059-run-a-second-exit-on-the-node-of-a-remote-model-gateway.md)): the
 only way the gateway there has to the declared hosts, and to nothing else. Its configuration
 holds the source of the gateway, the protected hosts and the corporate proxy (with its password
 file where the proxy names a user), and no source of an add-on or of another service. The node's

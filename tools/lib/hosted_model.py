@@ -51,7 +51,7 @@ The plain-http hosts are the source's `http` targets, to which papaia-egress for
 plain-HTTP request per connection instead of a tunnel.
 In a distributed installation the exit and that network run on the node of the gateway:
 on the controller, or, for a gateway on another node, in a second papaia-egress there whose
-configuration holds the gateway's source and no other (lib/topology.py, docs/adr/00XX).
+configuration holds the gateway's source and no other (lib/topology.py, docs/adr/0059).
 The hosted test model is not available there.
 
 In every installation the configuration may not carry a `credential_list` (a credential

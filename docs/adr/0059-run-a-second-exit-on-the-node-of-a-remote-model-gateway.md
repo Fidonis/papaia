@@ -1,5 +1,5 @@
 ---
-adr: 00XX
+adr: 0059
 title: Run a second exit on the node of a model gateway away from the controller
 status: Proposed
 date: 2027-01-01
@@ -13,7 +13,7 @@ supersedes: null
 superseded_by: null
 ---
 
-# 00XX. Run a second exit on the node of a model gateway away from the controller
+# 0059. Run a second exit on the node of a model gateway away from the controller
 
 ## Context
 

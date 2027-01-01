@@ -343,7 +343,7 @@ AGENTGATEWAY_SERVICE = gateway_address.AGENTGATEWAY
 # memory is part of the installation.
 MEMORY_PROCESSOR_PROFILE = "papaia-memory-gateway"
 # The single exit. It runs on the controller, and a second time on the node of a model
-# gateway that is away from it and behind the exit (`exit_node`, docs/adr/00XX).
+# gateway that is away from it and behind the exit (`exit_node`, docs/adr/0059).
 EGRESS_SERVICE = "egress"
 
 # The bundled reverse proxy. Its profile, not the `nginx` service, says whether it runs.
