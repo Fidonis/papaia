@@ -8,6 +8,7 @@ import io
 import json
 import subprocess
 from contextlib import redirect_stdout
+from datetime import datetime, timezone
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -16,7 +17,7 @@ import yaml
 from install_helpers import REPO, Installation, run_cli
 from test_cluster import NODE_FLAGS, FakeNode
 from test_hosted_model import _overlay, _set_root
-from test_model_endpoints import ENDPOINT, KEY_VALUE, _entry, _gateway_key
+from test_model_endpoints import ENDPOINT, HOST, KEY_VALUE, _entry, _gateway_key
 from test_replay import _service_module
 from test_topology import FULL, dmz_split, two_nodes, write_topology
 
@@ -279,13 +280,13 @@ def _secret_files(inst: Installation) -> dict[str, str]:
     return found
 
 
-def _missing(inst: Installation, node: str) -> list[str]:
-    """Files and folders the gateway's services of a remote node mount that its bundle
-    neither carries nor names as state."""
+def _missing(inst: Installation, node: str, profile: str = "agentgateway") -> list[str]:
+    """Files and folders the services of a profile (by default the gateway's) on a remote
+    node mount that its bundle neither carries nor names as state."""
     info = manifest(inst, node)
     declared = _secret_files(inst)
     missing = []
-    for service in topology.services_of(inst.repo, ["agentgateway"]):
+    for service in topology.services_of(inst.repo, [profile]):
         if service.name not in info["compose_services"]:
             continue
         wanted = service.config_mounts()
@@ -348,28 +349,96 @@ def test_the_reranker_address_reaches_across_the_nodes(split: Installation):
                 assert "model-gateway:4000" not in str(value)
 
 
-def test_a_route_behind_the_exit_stays_with_the_controller(split: Installation):
-    target = split.config / "overrides" / "agentgateway.compose.yml"
-    doc = yaml.safe_load(target.read_text(encoding="utf-8"))
-    doc["services"][egress.SERVICE] = {"networks": {}}
-    target.write_text(yaml.safe_dump(doc), encoding="utf-8")
-    with pytest.raises(topology.TopologyError, match="agentgateway is rendered with a model"):
-        topology.project(split.config, split.repo, topology.load_config(split.config))
-
-
-def test_a_declared_inference_host_works_with_the_gateway_on_the_controller(tmp_path: Path):
+def declared(tmp_path: Path, topo: topology.Topology) -> Installation:
+    """agentgateway with a route to a declared inference host."""
     inst = Installation(tmp_path, AGENTGATEWAY_FULL)
     inst.setup(*AGENTGATEWAY_FULL)
-    write_topology(inst.config, two_nodes(nginx="edge"))
+    write_topology(inst.config, topo)
     _set_root(inst.config, **{hosted_model.TRUSTED_VAR: ENDPOINT})
     _overlay(inst.config, _entry())
     _gateway_key(inst.config)
+    # As `setup` and `start` do: the trust bundle the gateway verifies the host against.
+    run_cli(inst.repo, inst.config, "pki-issue")
     run_cli(inst.repo, inst.config, "render")
+    return inst
+
+
+def _holding_the_key(inst: Installation, node: str) -> list[str]:
+    return [
+        path.relative_to(bundle(inst, node)).as_posix()
+        for path in bundle(inst, node).rglob("*")
+        if path.is_file() and KEY_VALUE in path.read_text(encoding="utf-8", errors="replace")
+    ]
+
+
+def test_a_declared_inference_host_works_with_the_gateway_on_the_controller(tmp_path: Path):
+    inst = declared(tmp_path, two_nodes(nginx="edge"))
     assert egress.SERVICE in override(inst, "internal")["services"]
     assert override(inst, "edge") == {}
-    for path in bundle(inst, "edge").rglob("*"):
-        if path.is_file():
-            assert KEY_VALUE not in path.read_text(encoding="utf-8", errors="replace"), path
+    assert egress.SERVICE not in manifest(inst, "edge")["compose_services"]
+    assert not (bundle(inst, "edge") / egress.CONFIG_FILE).exists()
+    assert _holding_the_key(inst, "edge") == []
+
+
+def test_the_gateways_node_gets_an_exit_of_its_own_for_a_declared_host(tmp_path: Path):
+    inst = declared(tmp_path, dmz_split())
+    config = json.loads((bundle(inst, "edge") / egress.CONFIG_FILE).read_text(encoding="utf-8"))
+
+    [source] = config["sources"]
+    assert source["name"] == hosted_model.AGENTGATEWAY_SOURCE
+    assert source["allow"] == [{"host": HOST, "ports": [8443]}]
+    assert egress.SERVICE in manifest(inst, "edge")["compose_services"]
+    assert egress.SERVICE in override(inst, "edge")["services"]
+    assert egress.SERVICE not in override(inst, "internal").get("services", {})
+    assert _missing(inst, "edge", egress.PROFILE) == []
+    assert _missing(inst, "edge") == []
+    assert (bundle(inst, "edge") / "certs/trust/ca-bundle.pem").is_file()
+    assert OVERRIDE in _holding_the_key(inst, "edge")
+    assert _holding_the_key(inst, "internal") == []
+
+    context = node_context(inst, "edge")
+    assert egress.SERVICE in node_shell.compose_targets(context, [topology.EGRESS_SERVICE])
+    assert egress.SERVICE in node_shell._reads_bundle_files(context)
+    assert topology.EGRESS_SERVICE in cluster.load(inst.config, inst.repo).services_on("edge")
+
+
+def test_the_firewall_matrix_opens_the_host_from_the_gateways_node(tmp_path: Path, capsys):
+    inst = declared(tmp_path, dmz_split())
+    capsys.readouterr()
+
+    assert cli.main(["--repo-root", str(inst.repo), "--config-dir", str(inst.config),
+                     "topology-firewall", "--format=json"]) == 0
+
+    [rule] = [r for r in json.loads(capsys.readouterr().out) if r["to_address"] == HOST]
+    assert (rule["from"], rule["port"]) == ("edge", 8443)
+
+
+@pytest.mark.parametrize(("answer", "status_"),
+                         [('["ok"]', doctor.PASS), ('["unreachable"]', doctor.FAIL)])
+def test_the_doctor_of_the_gateways_node_asks_the_host_through_its_exit(
+        tmp_path: Path, monkeypatch, answer: str, status_: str):
+    inst = declared(tmp_path, dmz_split())
+    calls: list[list[str]] = []
+
+    def run(argv, _timeout):
+        calls.append(argv)
+        return SimpleNamespace(returncode=0, stdout=answer + "\n", stderr="")
+
+    monkeypatch.setattr(doctor, "_core_container", lambda _ctx, _service: ("egress-1", "running"))
+    view = bundle(inst, "edge")
+    context = doctor.Context(view, inst.repo, run=run, probes=None,
+                             now=datetime.now(timezone.utc), files_dir=view)
+
+    result = doctor.check_model_endpoints(context)
+
+    assert result.status == status_, result.summary
+    [argv] = calls
+    proxy = f"http://{egress.alias(hosted_model.AGENTGATEWAY_SOURCE)}:{egress.PORT}"
+    assert argv[:2] == ["docker", "exec"] and "egress-1" in argv
+    assert f"HTTPS_PROXY={proxy}" in argv and f"https_proxy={proxy}" in argv
+    assert "NO_PROXY=" in argv and "no_proxy=" in argv
+    assert any(a.startswith("-----BEGIN CERTIFICATE-----") for a in argv)
+    assert argv[-1] == f"https://{HOST}:8443"
 
 
 # ─────────────────────────────────────────────────────────────────────────

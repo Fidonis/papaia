@@ -77,7 +77,8 @@ class Cluster:
         )
 
     def services_on(self, name: str) -> list[str]:
-        return self.topology.services_on(name, self.active)
+        """What `start` and `stop` handle on the node, its own exit included."""
+        return topology.node_services(self.config_dir, self.topology, name, self.active)
 
 
 def load(config_dir: Path, repo_root: Path) -> Cluster:
@@ -951,6 +952,42 @@ def check_links(
     )
 
 
+def _result_of_node(
+    report: doctor.DoctorReport,
+    name: str,
+    node: str,
+    unknown: str,
+    answers: dict[str, dict | None],
+    reasons: dict[str, str],
+    ask: Callable[[str], None],
+) -> None:
+    """The controller's `name` check has nothing to look at where its subject runs on another
+    node: the result of that node takes its place, with the node named. A result of the
+    controller's own stays. `unknown` is what an unreachable node leaves open."""
+    here = next((c for c in report.checks if c.name == name), None)
+    if here is None or here.status != doctor.SKIP:
+        return
+    if node not in answers:
+        ask(node)
+    answer = answers.get(node)
+    if answer is None:
+        found = doctor.CheckResult(
+            name, doctor.FAIL, f"node {node} is unreachable ({reasons.get(node)}): {unknown}"
+        )
+    else:
+        checks = (answer.get("doctor") or {}).get("checks") or []
+        theirs = next((c for c in checks if c.get("name") == name), None)
+        if theirs is None or theirs.get("status") not in (
+            doctor.PASS, doctor.WARN, doctor.FAIL,
+        ):  # fmt: skip
+            return
+        found = doctor.CheckResult(
+            name, theirs["status"], f"node {node}: {theirs.get('summary')}",
+            theirs.get("details") or {},
+        )  # fmt: skip
+    report.checks[report.checks.index(here)] = found
+
+
 def _startgate_of_node(
     cluster: Cluster,
     report: doctor.DoctorReport,
@@ -958,39 +995,30 @@ def _startgate_of_node(
     reasons: dict[str, str],
     ask: Callable[[str], None],
 ) -> None:
-    """Where papaia-lifecycle runs on another node than the controller, the controller's
-    `startgate` check has nothing to look at: the one of that node takes its place, with
-    the node named. A result of the controller's own (a restore that has not set the gate
-    back) stays."""
+    """The gate on the node of papaia-lifecycle, where that is not the controller. A result
+    of the controller's own (a restore that has not set the gate back) stays."""
     node = cluster.topology.node_of("lifecycle")
-    here = next((c for c in report.checks if c.name == "startgate"), None)
-    if (
-        here is None
-        or here.status != doctor.SKIP
-        or "lifecycle" not in cluster.active
-        or node == cluster.topology.controller
-    ):
-        return
-    if node not in answers:
-        ask(node)
-    answer = answers.get(node)
-    if answer is None:
-        found = doctor.CheckResult(
-            "startgate", doctor.FAIL,
-            f"node {node} is unreachable ({reasons.get(node)}): the start gate is not known",
-        )  # fmt: skip
-    else:
-        checks = (answer.get("doctor") or {}).get("checks") or []
-        theirs = next((c for c in checks if c.get("name") == "startgate"), None)
-        if theirs is None or theirs.get("status") not in (
-            doctor.PASS, doctor.WARN, doctor.FAIL,
-        ):  # fmt: skip
-            return
-        found = doctor.CheckResult(
-            "startgate", theirs["status"], f"node {node}: {theirs.get('summary')}",
-            theirs.get("details") or {},
-        )  # fmt: skip
-    report.checks[report.checks.index(here)] = found
+    if "lifecycle" in cluster.active and node != cluster.topology.controller:
+        _result_of_node(
+            report, "startgate", node, "the start gate is not known", answers, reasons, ask
+        )
+
+
+def _model_endpoints_of_node(
+    cluster: Cluster,
+    report: doctor.DoctorReport,
+    answers: dict[str, dict | None],
+    reasons: dict[str, str],
+    ask: Callable[[str], None],
+) -> None:
+    """A model gateway away from the controller reaches the declared inference hosts from its
+    node, so that node's answer is the one to report, with the hosts it could not reach."""
+    node = topology.exit_node(cluster.config_dir, cluster.topology, cluster.active)
+    if node is not None:
+        _result_of_node(
+            report, "model_endpoints", node, "the declared inference hosts are not asked",
+            answers, reasons, ask,
+        )
 
 
 def run_doctor(
@@ -1025,6 +1053,8 @@ def run_doctor(
             ask(name)
     if "startgate" not in skipped:
         _startgate_of_node(cluster, report, answers, reasons, ask)
+    if "model_endpoints" not in skipped:
+        _model_endpoints_of_node(cluster, report, answers, reasons, ask)
     for name, check in (("nodes", check_nodes), ("links", check_links)):
         if name in skipped:
             report.checks.append(doctor.CheckResult(name, doctor.SKIP, "skipped (--skip)"))

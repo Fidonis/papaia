@@ -77,6 +77,7 @@ See [`0000-template.md`](./0000-template.md).
 | [0056](./0056-change-models-in-papaia-manager-and-keep-agentgateways-ui-read-only.md) | Change models in papaia-manager behind a role of its own, and keep agentgateway's UI read-only | Proposed | 2026-12-31 |
 | [0057](./0057-move-an-installation-to-agentgateway-at-its-upgrade-when-nothing-stays-behind.md) | Move an installation to agentgateway at its upgrade when nothing stays behind | Proposed | 2026-12-31 |
 | [0058](./0058-apply-the-erasure-journal-of-the-search-server-from-the-host.md) | Apply the erasure journal of the search server from the host | Proposed | 2026-12-31 |
+| [00XX](./00XX-run-a-second-exit-on-the-node-of-a-remote-model-gateway.md) | Run a second exit on the node of a model gateway away from the controller | Proposed | 2027-01-01 |
 
 ## Reserved numbers
 

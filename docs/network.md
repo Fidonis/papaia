@@ -284,8 +284,8 @@ and a model server outside the stack (K-20). Rows still pending in this release 
 out. Below the table come the host rules of the SQL source and the command that loads them;
 `--format=json` gives `routes`, `host_rules` and `rules_file`. In a distributed installation it
 lists the connections between the nodes and those to model servers outside the stack (K-20),
-through the corporate proxy (K-18) where one is in front of them
-([distributed.md](distributed.md#the-firewall)).
+from the node of the model gateway, through the corporate proxy (K-18) where one is in front
+of them ([distributed.md](distributed.md#the-firewall)).
 
 Limits: the uplink is IPv4 only; IPv6 addresses of a SQL source are refused. The host rules
 cover containers; the host's own processes are not filtered.
