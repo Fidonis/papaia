@@ -571,7 +571,8 @@ _backup_artifact() {
             fi
             info "  $label $source ($owner)"
             if [ "$kind" = "binddir" ]; then
-                local project="${owner#addon:}"
+                local project
+                project="$(_addon_project "${owner#addon:}")" || return 1
                 # shellcheck disable=SC2046
                 _pause_containers $(_containers_of_project "$project")
             fi
@@ -962,6 +963,18 @@ cmd_restore() {
         exit 2
     fi
 
+    # The teardown and the volumes below go by the project of each add-on: never the one of
+    # another installation on this host.
+    if [ "$host_loss" -eq 0 ]; then
+        local addon_name
+        while IFS= read -r addon_name; do
+            addon_name="${addon_name%$'\r'}"
+            [ -n "$addon_name" ] || continue
+            _addon_require_own "$addon_name" || exit 2
+        done < <(if [ -n "$only" ]; then _split_list "$sel_addons"
+            else py_cli active-addons 2>/dev/null; fi)
+    fi
+
     warn "Restore point $restore_id will overwrite:"
     if [ -n "$only" ]; then
         warn "  ${#kinds[@]} archived volumes / directories matching '$only'"
@@ -1323,6 +1336,14 @@ cmd_restore() {
     fi
 
     [ "$result" = "failed" ] || _restore_audit_hint
+
+    if [ -n "${_ERASURE_PROBLEM:-}" ] && [ "$result" != "failed" ]; then
+        [ "$result" = "ok" ] || warn "restore completed with errors: $restore_id ($failed of ${#kinds[@]} artifacts failed)"
+        warn "Restore point $restore_id is written, but $_ERASURE_PROBLEM. Follow the steps above; 'papaia-ctl person verify-erasures' says when it is in order."
+        # A rollback has steps to do after this one and ends with the failure itself.
+        [ "${RESTORE_TRIGGER:-restore}" = "restore" ] || return 0
+        exit 3
+    fi
 
     case "$result" in
         ok)      success "restore complete: $restore_id (${#kinds[@]} artifacts)" ;;
@@ -1688,6 +1709,12 @@ cmd_recover_snapshot() {
     if [ "$doctor_rc" -ne 0 ]; then
         error "recover-snapshot ran, but doctor still reports a failure (see above)."
         exit "$doctor_rc"
+    fi
+    # Doctor cannot know of a check that did not finish.
+    if [ -n "${_ERASURE_PROBLEM:-}" ]; then
+        error "recover-snapshot ran, but $_ERASURE_PROBLEM (see above);"
+        error "run 'papaia-ctl person verify-erasures'."
+        exit 3
     fi
     if [ "$(py_cli erasure-not-applied | tr -d '\r')" != "0" ]; then
         warn "recover-snapshot complete, but deletions may be back (see the warnings above)."

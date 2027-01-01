@@ -108,8 +108,9 @@ MESSAGES = {
     "CORE-STARTGATE-ERASURE-HOLD": (
         "Nach einer Wiederherstellung sind Daten gelöschter Personen wieder vorhanden "
         "({findings} Befunde); die Plattform bleibt geschlossen.",
-        "Löschen Sie erneut und prüfen Sie mit papaia-ctl person verify-erasures, oder "
-        "bestätigen Sie mit papaia-ctl person verify-erasures --ack --reason=<Text> "
+        "Prüfen Sie zuerst erneut mit papaia-ctl person verify-erasures; was dann noch da "
+        "ist, löschen Sie erneut, oder bestätigen Sie mit papaia-ctl person "
+        "verify-erasures --ack --reason=<Text> "
         "(siehe Handbuch §S-10).",
     ),
     "CORE-STARTGATE-UNREPLAYED": (

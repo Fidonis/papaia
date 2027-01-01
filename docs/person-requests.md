@@ -55,7 +55,7 @@ correlation id: the request id.
 | `rejected` | abgelehnt | — |
 | `running` | läuft | the run ends with `done` or `partial` |
 | `done` | erledigt | — |
-| `partial` | teilweise | file a new request after the failure is fixed. An add-on that is withheld ([architecture](architecture.md), "Names of the suite") is asked like any other, but an erasure ends here whatever it answered, and the account stays: bring the add-on to a release or confirm its files, then file a new request. An information request ends here when such an add-on declares no way to answer. The report names the add-on, the files and what to do |
+| `partial` | teilweise | file a new request after the failure is fixed. An add-on that is withheld ([architecture](architecture.md), "Names of the suite") is asked like any other, but an erasure ends here whatever it answered, and the account stays: bring the add-on to a release or confirm its files, then file a new request. An information request ends here when such an add-on declares no way to answer. The report names the add-on, the files and what to do. Both end here while an add-on that declares no stored personal data shows signs of holding some ([below](#output-of-a-run)); the account stays then as well |
 | (open after 7 days, confirmed after 24 hours) | abgelaufen | file a new request |
 
 1. **File.** `person export|erase` sends the request to `papaia-audit` through
@@ -131,6 +131,43 @@ erasure journal), `papaia-audit` (the audit trail is kept on erasure as evidence
 contents of uploaded chat files with their text sections in the file search, the gateway's
 usage rows and the container logs of chat and gateway are listed as not included, with the
 reason ([what the core paths do not reach](#the-core-services)).
+
+**Add-ons without a declaration.** An active add-on that declares no personal data (no
+`exposes` entry with `storage.personal_data: true`) cannot be asked: nothing says which
+categories it would have to answer for. It is named as `not included  <add-on> (add-on)` with
+the reason, in the output and in `not_connected[]` of `index.json`:
+
+- When its manifest declares a person action (`person-export`, `person-erase`,
+  `transfer-ownership`) or data in the personal area (`personal_settings.data`), the request
+  ends `partial`, also when `storage` says `personal_data: false`. An erasure asks every other
+  part and does not delete the account. With the `lifecycle` profile the account is disabled;
+  without it the run does not touch the account. A `note` line says so, and one audit row per add-on
+  (`person.export` or `person.erase`, `error_code` `not_asked`) keeps it with the request.
+  `addon install` warns about such a manifest. What the add-on holds of the person has to be
+  answered or erased with the means of the add-on itself; a new request asks it once an
+  installed version declares its data.
+- Without such a sign the request can end `done`; check whether the add-on named holds data
+  of the person.
+
+**With papaia Flow, papaia Studio, papaia Assist or papaia Data** every erasure ends `partial` and
+the account stays, until a version of the add-on is installed that declares its data: the
+versions of these add-ons at the time of core 1.16.2 do not. Filing the request again does not
+change that. Until then:
+
+1. Run the erasure all the same: it erases in every other part.
+2. Erase the data of the person in each add-on named, with the means of that add-on. For an
+   information request, get the data there and hand it over with the archive.
+3. Without the `lifecycle` profile, disable the account in the identity provider by hand. Leave it
+   there and do not delete it: the next request needs the `sub`.
+4. Keep the output of the run with a note of what was erased in the add-on, when and by whom. The
+   platform has no place for that note yet.
+5. After a restore of a point from before step 2, erase in the add-on again: no erasure journal
+   holds what was erased by hand, and `person verify-erasures` does not name it.
+6. Once a version that declares its data is installed, file a new request. It asks the add-on and,
+   when every step succeeds, deletes the account (with the `lifecycle` profile).
+
+An add-on taken out with `addon remove` is not named, and its volumes stay: answer for it
+separately until `addon uninstall` deletes them.
 
 ## The core services
 
@@ -403,19 +440,31 @@ findings; 2: the target, Keycloak or an add-on's check could not be read.
 
 **After `restore`, `rollback` and `recover-snapshot`** the check runs by itself once the
 stack is up, after `post-restore` and the erasure probe, and once the start gate has
-finished comparing (at most 300 s). It needs the `lifecycle` profile, which keeps the
-erasure journal. With findings it prints the next step and holds the core start gate closed
-(papaia-lifecycle keeps `startgate-hold.json` in its key volume; `doctor startgate` fails with
-`CORE-STARTGATE-ERASURE-HOLD`) until
+replayed the journal in Keycloak. It waits for that at most 300 s, also while
+`papaia-lifecycle` gives no status yet or tries a failed replay again; 15 s without a running
+container of it, or 90 s in which it cannot use the journal at the backup target, end the wait.
+It needs the `lifecycle` profile, which keeps the erasure journal. With findings it prints the
+next step and holds the core start gate closed (papaia-lifecycle keeps `startgate-hold.json` in
+its key volume; `doctor startgate` fails with `CORE-STARTGATE-ERASURE-HOLD`). Findings in
+Keycloak are looked at again up to four times in the next two minutes, since the start gate may
+erase the accounts only then; each result that differs is a run of its own in the audit trail.
+The hold stays until
 
-- the erasure is repeated (in Keycloak or with the add-on; the start gate has replayed the
-  journal only when its own state was older, as after a snapshot) and `person verify-erasures` runs clean; a run
-  by hand checks from the point in time of the run that set the hold, or
+- `person verify-erasures` runs clean. Run it first; what is still back then is erased again
+  (in Keycloak or with the add-on) before the next run. A run by hand checks from the point in
+  time of the run that set the hold, or
 - an administrator acknowledges with `--ack --reason=<text>`: one audit row
   `erasure_verify_acknowledged` with the reason.
 
-The command that ran the check still succeeds. `doctor state_epoch` shows the last run: `fail`
-while it holds the gate, `warn` for findings or parts not checked.
+**When the hold cannot be set** (`papaia-lifecycle` does not run, gives no answer or is too old
+to know the hold), the output says that the platform could not be held closed: users may get
+in. The check tries again with each further look. After that run `papaia-ctl start`, then
+`person verify-erasures`, which sets the hold while something is back and removes one whose
+answer was lost; until then keep users out with `papaia-ctl stop`.
+
+The command that ran the check does not end with 0 while the platform is held, could not be
+held, or the check did not finish, although its own work is done (`restore`: 3). `doctor
+state_epoch` shows the last run: `fail` while it holds the gate or could not, `warn` for findings or parts not checked.
 
 **The add-on side.** The reserved action `erasure-verify` runs as `docker compose run --rm -T`
 of the declared service, standard input closed, with `PAPAIA_ERASURE_SINCE` (ISO 8601 UTC,

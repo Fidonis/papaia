@@ -41,6 +41,7 @@ from . import (
     addon_dropped_roles,
     addon_forget,
     addon_names,
+    addon_owner,
     audit,
     backup,
     backup_crypt,
@@ -2523,6 +2524,19 @@ def cmd_npm_provision(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_module_tls_release(args: argparse.Namespace) -> int:
+    """Write the override of the platform certificates again and print `released` when it is
+    not needed any more (gen_override.generate_module_tls_override)."""
+    try:
+        path = gen_override.generate_module_tls_override(Path(args.config_dir))
+    except ValueError as exc:
+        print(f"ERROR: {exc}", file=sys.stderr)
+        return 2
+    if path is None:
+        print("released")
+    return 0
+
+
 def cmd_proxy_list(args: argparse.Namespace) -> int:
     """Host name -> internal target for every interface (lib/ingress.py): what an
     external proxy forwards, what the bundled proxy serves."""
@@ -2976,7 +2990,7 @@ def cmd_erasure_verify_plan(args: argparse.Namespace) -> int:
 
 def cmd_erasure_verify_finish(args: argparse.Namespace) -> int:
     """Compare, record, hold or lift the start gate; exit 0 clean, 1 findings, 2 not
-    every part checked."""
+    every part checked. After a restore 4 while the gate is held, 5 when it could not be."""
     from . import erasure_verify as ev
 
     config_dir, repo_root = Path(args.config_dir), Path(args.repo_root)
@@ -2987,6 +3001,8 @@ def cmd_erasure_verify_finish(args: argparse.Namespace) -> int:
         print(f"ERROR: {exc}", file=sys.stderr)
         return 2
     print(json.dumps(result, sort_keys=True) if args.json else ev.render(result))
+    if result["trigger"] is not None and result["hold"] in ("set", "kept", "failed"):
+        return ev.NOT_HELD if result["hold"] == "failed" else ev.HELD
     return int(result["exit_code"])
 
 
@@ -3700,7 +3716,14 @@ def cmd_restore_resolve(args: argparse.Namespace) -> int:
         selection = backup.resolve_selection(manifest, args.only) if args.only else None
         restored = (selection.artifacts if selection is not None
                     else backup.manifest_artifacts(manifest))
-        # Before the confirmation and before anything is touched.
+        # Before the confirmation and before anything is touched. In a distributed installation
+        # the volumes are on the nodes, which this host's Docker does not see.
+        if not topology.is_distributed(config_dir):
+            problem = addon_owner.restore_refusal(
+                config_dir, Path(args.repo_root), restored, whole=not args.only)
+            if problem:
+                print(f"ERROR: {problem}", file=sys.stderr)
+                return 2
         host_restore.check_request_log_can_be_erased(
             config_dir, Path(args.repo_root), restored, whole=not args.only)
         warnings.extend(host_restore.check_erased_stay_erased(
@@ -6052,6 +6075,10 @@ def build_parser() -> argparse.ArgumentParser:
     p_names_check.add_argument("--name", required=True)
     p_names_check.set_defaults(func=cli_addon.cmd_addon_names_check)
 
+    p_open_values = sub.add_parser("addon-open-values")
+    p_open_values.add_argument("--name", required=True)
+    p_open_values.set_defaults(func=cli_addon.cmd_addon_open_values)
+
     p_account_folders = sub.add_parser("addon-account-folders")
     p_account_folders.add_argument("--name", required=True)
     p_account_folders.set_defaults(func=cli_addon.cmd_addon_account_folders)
@@ -6416,6 +6443,9 @@ def build_parser() -> argparse.ArgumentParser:
     p_npm.add_argument("--profiles", default="")
     p_npm.set_defaults(func=cmd_npm_provision)
 
+    p_tls_release = sub.add_parser("module-tls-release")
+    p_tls_release.set_defaults(func=cmd_module_tls_release)
+
     p_secrets_rotate = sub.add_parser("secrets-rotate")
     p_secrets_rotate.add_argument("--target", required=True)
     p_secrets_rotate.add_argument("--correlation-id", default=None)
@@ -6621,6 +6651,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     p_addon_project = sub.add_parser("addon-project")
     p_addon_project.add_argument("--name", required=True)
+    p_addon_project.add_argument("--check", choices=("own", "install"))
     p_addon_project.set_defaults(func=cli_addon.cmd_addon_project)
 
     p_late_joins = sub.add_parser("addon-late-joins")
