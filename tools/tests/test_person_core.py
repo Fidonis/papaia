@@ -1270,6 +1270,104 @@ def test_the_chat_lookup_reads_only_and_answers_ids_and_mails(install):
 
 
 # ─────────────────────────────────────────────────────────────────────────
+# add-ons that declare no stored personal data (#1135)
+# ─────────────────────────────────────────────────────────────────────────
+
+_SETTINGS = {"api": 2, "module": "notes", "data": {"categories": [{"id": "runs"}]}}
+_ERASE_ACTION = {"person-erase": {"service": "notes-mcp", "args": ["person-erase"]}}
+
+
+def _undeclare(install, *, storage: bool | None = None, exposes: bool = True, **more) -> None:
+    """`notes` without `storage` (or with this value for `personal_data`), plus `more`."""
+    manifest = install["tmp"] / "addons" / "notes" / "papaia-app.yaml"
+    doc = yaml.safe_load(manifest.read_text(encoding="utf-8"))
+    entries = [{k: v for k, v in e.items() if k != "storage"} for e in doc.pop("exposes")]
+    if storage is not None:
+        entries = [{**e, "storage": {"personal_data": storage}} for e in entries]
+    if exposes:
+        doc["exposes"] = entries
+    manifest.write_text(yaml.safe_dump({**doc, **more}, allow_unicode=True), encoding="utf-8")
+
+
+def _not_asked(install) -> list[dict]:
+    return [r for r in tp._rows(install["config"]) if r["error_code"] == "not_asked"]
+
+
+@pytest.mark.parametrize("operation", ["export", "erase"])
+@pytest.mark.parametrize(("more", "sign"), [
+    ({"actions": _ERASE_ACTION}, "person-erase"),
+    ({"personal_settings": _SETTINGS}, "personal area"),
+    ({"personal_settings": _SETTINGS, "exposes": False}, "personal area"),
+    ({"personal_settings": _SETTINGS, "storage": False}, "personal area"),
+])
+def test_an_add_on_with_signs_of_personal_data_it_does_not_declare_leaves_the_request_partial(
+    install, desk, operation, more, sign
+):
+    _undeclare(install, **more)
+    core = FakeCore(account=True)
+    report, request = _run(install, desk, operation, core)
+
+    assert report.state == "partial", person.render(report)
+    assert pr.get(_gate(desk), request)["state"] == "partial"
+    # The others ran, the account waits.
+    assert report.modules["tasks"] == ("done" if operation == "erase" else "ok")
+    assert core.accounts != {}
+    (row,) = [r for r in report.rows if r.module == "notes"]
+    assert not row.included and sign in row.reason
+    text = person.render(report)
+    assert f"  not included  notes (add-on): {row.reason}" in text
+    (note,) = [n for n in report.notes if n.startswith("notes was not asked")]
+    assert ("account stays" in note) is (operation == "erase")
+    # What stays of the run on the host names it as well.
+    (audit,) = _not_asked(install)
+    assert audit["catalog_id"] == "notes" and audit["operation"] == f"person.{operation}"
+    assert audit["correlation_id"] == request and audit["result"] == "error"
+    assert list(SUBMISSION.iter_errors(audit)) == []
+
+
+@pytest.mark.parametrize("operation", ["export", "erase"])
+@pytest.mark.parametrize(("more", "says"), [
+    ({}, "declares no stored data"),
+    ({"exposes": False}, "declares no stored data"),
+    ({"storage": False}, "declares that it stores no personal data"),
+])
+def test_an_add_on_without_a_sign_of_personal_data_is_named_and_the_request_is_done(
+    install, desk, operation, more, says
+):
+    _undeclare(install, **more)
+    core = FakeCore(account=True)
+    report, _ = _run(install, desk, operation, core)
+
+    assert report.state == "done", person.render(report)
+    (row,) = [r for r in report.rows if r.module == "notes"]
+    assert not row.included and says in row.reason
+    if operation == "erase":
+        assert core.accounts == {}
+        # Not asked, so never counted as clean.
+        assert "  not checked   notes (add-on)" in person.render(report)
+    assert _not_asked(install) == []
+
+
+def test_the_archive_names_the_add_on_that_was_not_asked(install, desk):
+    _undeclare(install, personal_settings=_SETTINGS)
+    report, request = _run(install, desk, "export", FakeCore(account=True))
+    archive = _open_archive(report.archive, desk.passphrases[request])
+    index = json.loads(archive.read("index.json"))
+    (entry,) = [e for e in index["not_connected"] if e["module"] == "notes"]
+    assert "personal area" in entry["reason"]
+
+
+def test_the_install_warns_about_personal_data_without_a_declaration():
+    actions = {"actions": _ERASE_ACTION}
+    entry = {"id": "notes.store"}
+    assert "person-erase" in person.undeclared_warning({"exposes": [entry], **actions})
+    assert "personal area" in person.undeclared_warning({"personal_settings": _SETTINGS})
+    declared = {**entry, "storage": {"personal_data": True}}
+    assert person.undeclared_warning({"exposes": [declared, entry], **actions}) is None
+    assert person.undeclared_warning({"exposes": [entry]}) is None
+
+
+# ─────────────────────────────────────────────────────────────────────────
 # add-ons that are withheld from the platform (lib/provenance.py)
 # ─────────────────────────────────────────────────────────────────────────
 

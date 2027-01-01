@@ -21,12 +21,23 @@ import json
 
 import pytest
 
+from lib import addon_azp
 from lib import realm_sync as rs
 from tests.realm_fake import FakeRealm
-from tests.test_realm_sync import REGISTER, _flow, _pairings, _paperless, _plan, _run, _studio
+from tests.test_realm_sync import (
+    DELEGATION,
+    REGISTER,
+    _flow,
+    _pairings,
+    _paperless,
+    _plan,
+    _run,
+    _studio,
+)
 from tests.test_realm_sync_policies import _data
 
 CONSOLE = "flow-console"
+CLI = "flow-cli"
 PAIR_POLICIES = {
     "papaia-one-aud-flow-papaia-data",
     "papaia-one-aud-flow-papaia-studio",
@@ -218,6 +229,45 @@ def test_aud_flow_is_an_optional_sign_in_scope_of_flow_console_without_a_pairing
     assert rs._same_mapper(roles, rs._exchange_roles_mapper())
     assert rs._same_mapper(groups, rs._exchange_groups_mapper())
     assert not {n for n in realm.scope_names(CONSOLE, "default") if n.startswith("aud-")}
+
+
+def test_aud_flow_is_the_only_scope_the_public_flow_cli_asks_for_at_sign_in():
+    """The command line of Flow (device flow) needs a token that names `flow`, like the
+    console (Fidonis/papaia#1134), and no right beyond that."""
+    realm = FakeRealm()
+    plan = _plan([_flow(delegation=DELEGATION), _data(), _studio()])
+    _run(realm, plan)
+    assert realm.scope_names(CLI, "optional") == {"aud-flow"}
+    assert not {n for n in realm.scope_names(CLI, "default") if n.startswith("aud-")}
+    # no exchange, no delegation, and never an audience
+    client = realm.by_client_id(CLI)
+    assert client["publicClient"] is True
+    assert client["attributes"]["standard.token.exchange.enabled"] == "false"
+    assert CLI not in rs.HOLDER_CLIENTS
+    assert "aud-flow-cli" not in {s["name"] for s in realm.scopes.values()}
+    assert CLI not in plan.exchange_scopes.values()
+    # one audience, so no pair policy; the scope maps no role and the token scope stays
+    assert not [n for n in plan.policies if n.startswith(rs.PAIR_POLICY_PREFIX)]
+    assert not realm.scope_by_name("aud-flow")["_role_scope"]
+    assert plan.clients[CLI].role_scope == plan.clients[CONSOLE].role_scope
+    assert _run(realm, plan, apply=False) == []
+
+
+def test_a_realm_of_an_earlier_core_gives_flow_cli_the_scope_on_the_next_sync():
+    realm = FakeRealm()
+    plan = _plan([_flow()])
+    _run(realm, plan)
+    realm.by_client_id(CLI)["_optional"] = []
+    assert [(c.name, c.action, c.event) for c in _run(realm, plan)] == [
+        (CLI, "optional scope aud-flow added", "exchange_right_changed")
+    ]
+    assert realm.scope_names(CLI, "optional") == {"aud-flow"}
+
+
+def test_the_sign_in_scope_puts_flow_cli_on_no_allow_list():
+    pairings = _pairings(("papaia-studio-gateway", "flow", ["x"], "confirmed"))
+    plan = _plan([_flow(), _studio()], pairings)
+    assert set(addon_azp.released(plan, pairings, "flow")) == {"papaia-studio-gateway"}
 
 
 # ─────────────────────────────────────────────────────────────────────────

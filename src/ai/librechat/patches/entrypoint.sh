@@ -15,4 +15,10 @@ node /app/patches/prompts-init.js
 npm run migrate:agent-permissions --silent || true
 npm run migrate:prompt-permissions --silent || true
 
+# The server alone gets the patch for streamed answers without a role (stream-role.js),
+# before what an operator passes to node in NODE_OPTIONS.
+if [ -f /app/patches/stream-role.js ]; then
+    export NODE_OPTIONS="--require /app/patches/stream-role.js${NODE_OPTIONS:+ $NODE_OPTIONS}"
+fi
+
 exec npm run backend
