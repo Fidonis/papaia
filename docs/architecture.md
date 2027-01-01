@@ -252,6 +252,11 @@ networks:
                                    # no wildcards. The protected hosts override the
                                    # list; internal addresses need the operator's
                                    # security/egress-internal-targets.yaml
+    operator_hosts:                # optional (addon_api 33): frames of the form
+      - "*.example.org"            # *.<suffix> (suffix of two labels or more) inside
+                                   # which the operator names exact hosts in
+                                   # security/egress-operator-hosts.yaml (port 443;
+                                   # docs/egress.md, ADR 0054). No frame, no host
   isolated:                        # optional (addon_api 16): internal networks the
     - network: ${PAPAIA_PROJECT:-papaia}-<name>-reader-net   # core joins with the gateway
       attach: [model-gateway]      # only (32; `litellm` below; ADR 0026); the
@@ -566,6 +571,10 @@ because the realm sync of an older core refuses the account. Generation 31
 (`work.presets`) is described under "Workplace presets" below. It is the one generation whose
 manifest key an older core ignores: an add-on runs the same without its presets, so it does
 not add 31 to `requires.addon_api` for them and stays installable on such a core.
+Generation 33 (`networks.egress.operator_hosts`, [`egress.md`](egress.md#operator-hosts-operators)):
+an add-on that declares the key lists `requires.addon_api: [33]` and no older generation,
+because the render of an older core stops at the unknown field, for every add-on. `addon check`
+refuses such an add-on on an older core only while it lists no generation below 33.
 
 | Gen. | Meaning | ADR |
 |---|---|---|
@@ -601,6 +610,7 @@ not add 31 to `requires.addon_api` for them and stays installable on such a core
 | 30 | Roles, service accounts and audiences the platform register does not list, confirmed by the operator ([`addon-names.md`](addon-names.md)) | 0049 |
 | 31 | `work.presets`: presets for the workplace, rendered into `platform/presets.json`; ignored by an older core | — |
 | 32 | `model-gateway`, the neutral name of the model gateway: `networks.attach` and `networks.isolated` may name it, `http://model-gateway:4000` answers on every add-on network the core attaches the gateway to, and `PAPAIA_MODEL_GATEWAY_URL` carries its address ([model-gateway.md](model-gateway.md#the-name-of-the-gateway)) | 0026 (addendum) |
+| 33 | `networks.egress.operator_hosts`: frames `*.<suffix>` inside which the operator names exact hosts for the add-on's allow list in `security/egress-operator-hosts.yaml`, port 443 ([`egress.md`](egress.md#operator-hosts-operators)) | 0054 |
 
 This table fixes what each generation means. The rendering and runtime
 behaviour behind generations 7 to 12 arrive with their own changes; until a

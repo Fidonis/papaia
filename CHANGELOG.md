@@ -12,6 +12,15 @@ based on merged pull requests; this file mirrors the published releases.
 
 <!-- Updated automatically by release-drafter as PRs are merged to `main`. -->
 
+### Added
+
+- **Exact egress hosts set by the operator** (add-on contract generation 33). An add-on that
+  declares a frame under `networks.egress.operator_hosts` (`*.example.org`) gets the exact hosts
+  the operator lists for it in `security/egress-operator-hosts.yaml`, on port 443, for hosts
+  that depend on the installation such as a tenant name. An add-on without a frame gets none and
+  a host outside the frame stops the render; a protected host is left off the list with a warning
+  (`docs/egress.md`, "Operator hosts", ADR 0054).
+
 ## [1.16.1] - 2026-12-30
 
 Release of suite 1.16.1: corrections of the core 1.16.0, with papaia-manager 1.14.1. The suite

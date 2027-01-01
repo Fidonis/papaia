@@ -216,6 +216,36 @@ werden abgewiesen, außer zu den Modelldiensten des Stacks, zum Identitätsanbie
 Erklärung des Hosts verantwortet der Betreiber, was dorthin geht. Alle Einzelheiten:
 [model-gateway.md](../../model-gateway.md#an-inference-host-of-your-own).
 
+**Hosts eines Add-ons, die von der Installation abhängen.** Manche Add-ons erreichen Hosts, deren
+Name von der Installation abhängt (etwa `<mandant>.sharepoint.com`); ins Manifest passen sie nicht.
+Das Add-on erklärt dann unter `networks.egress.operator_hosts` einen Rahmen (`"*.sharepoint.com"`:
+genau ein Namensteil unterhalb eines Suffixes aus mindestens zwei Teilen), und der Betreiber trägt
+die genauen Hosts in `$PAPAIA_CONFIG_DIR/security/egress-operator-hosts.yaml` ein:
+
+```yaml
+- name: contoso
+  hosts: [contoso.sharepoint.com, contoso-my.sharepoint.com]
+  addons: [mein-addon]
+```
+
+Die Hosts gelten nur für die genannten Add-ons, nur auf Port 443, klein geschrieben, ohne
+Wildcard, Adresse, Port und Schema. Ohne Rahmen im Manifest bekommt ein Add-on keinen solchen
+Host; ein Host außerhalb des Rahmens bricht das Rendern mit einer Meldung ab, die Datei, Eintrag,
+Host und Add-on nennt. Ein geschützter Host (`security/protected-hosts.yaml`) wird nicht in die
+Liste aufgenommen; das Rendern meldet ihn und läuft weiter, damit die Schutzliste den Ausgang
+erreicht. Nach der Änderung `papaia-ctl start` (oder ein beliebiger `addon`-Befehl) ausführen und
+prüfen, dass der Befehl durchläuft. Der Ausgang prüft die
+Adressen hinter jedem Namen wie sonst; interne Adressen bleiben gesperrt, bis der Betreiber den
+Bereich freigibt. Ausnahme wie bei jedem erlaubten Namen: Mit Unternehmensproxy geht ein Name,
+der im Stack nicht auflöst, nur nach dem Namen geprüft an den Unternehmensproxy weiter. Namen,
+die auf eine Zahl enden (`127.1`), sind nicht zulässig. Ein Fehler in der Datei oder im Rahmen
+eines Add-ons bricht das Rendern ab. Bis er behoben ist, bleiben die zuletzt gerenderte
+Konfiguration und die Anbindungen in Kraft: **Ein aus der Datei entfernter Host bleibt so lange
+erreichbar.** `addon install`, `addon upgrade` und `addon rollback` lehnen eine Version, deren
+Rahmen einen eingetragenen Host nicht umfasst, ab, bevor sich etwas ändert. Ein Add-on-Name, der
+nicht installiert ist (meist ein Tippfehler), wird beim Rendern gemeldet und übersprungen. Ein
+Add-on, das den Rahmen erklärt, verlangt `requires.addon_api: [33]` und keine ältere Generation. Einzelheiten: [egress.md](../../egress.md#operator-hosts-operators).
+
 Prüfen lässt sich die Liste mit einem Mitschnitt am Ausgang des Hosts (zum Beispiel
 `tcpdump` auf der Schnittstelle nach außen) über einen Arbeitstag: Jede Verbindung muss zu
 einer Zeile dieser Liste gehören.
