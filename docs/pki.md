@@ -185,7 +185,8 @@ $PAPAIA_PKI_DIR = <config>/pki/
 
 Only root can give a file to another user. On Linux, when the operator is not root and a
 service runs as a user of its own, `start` stops before it starts anything and names the
-command:
+command. `addon start` does the same for the certificates of that add-on, so the first start
+of an add-on with such services (papaia Flow, for example) needs the command once more:
 
 ```bash
 sudo tools/papaia-ctl pki renew
