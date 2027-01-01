@@ -929,9 +929,10 @@ def _link_nodes(deployed: dict) -> dict[str, str] | None:
 
 
 def _compose_document(path: Path) -> dict:
-    """A Compose file or override, its merge tags (`!reset`, `!override`) read as their values
-    (direct_ports.compose_document); an operator's file may carry them."""
-    doc = direct_ports.compose_document(path)
+    """A Compose file or override as Compose reads it (direct_ports.compose_document with
+    `as_compose`): `!override` is its value and a key under `!reset` is not there. An operator's
+    file may carry them."""
+    doc = direct_ports.compose_document(path, as_compose=True)
     return doc if isinstance(doc, dict) else {}
 
 

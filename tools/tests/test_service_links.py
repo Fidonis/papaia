@@ -168,7 +168,7 @@ def test_the_link_network_gets_a_block_from_the_subnet_pool(tmp_path):
         ({"effects": ("r", "w")}, None, None),
         ({}, _served_manifest(scheme="http", dns=["mcp"]), "not https"),
         ({}, _served_manifest(dns=None), "pki"),
-        ({}, _served_manifest(dns=["paperless-api"]), "does not cover the name 'mcp'"),
+        ({}, _served_manifest(dns=["db"]), "does not cover the name 'mcp'"),
         ({}, _served_manifest(dns=["flow-ingress"]), "is not a name of add-on"),
     ],
     ids=["no grant", "pending", "revoked", "inactive", "http", "no certificate", "wrong name",
@@ -586,3 +586,23 @@ def test_an_operator_offer_file_with_a_merge_tag_does_not_stop_the_late_joins(tm
     docker = _Docker({"provider-link": ["papaia_default"]}, {LINK: {}})
     joins = gen_override.late_joins(config_dir, "papaia-flow", "papaia-flow", docker)
     assert joins == [{"service": "provider-link", "network": LINK, "target": "paperless"}]
+
+
+def test_a_service_under_reset_is_no_service_to_link(tmp_path, capsys):
+    """Compose drops `mcp: !reset {}`: the add-on has no such service, so it gets no link."""
+    config_dir = _world(tmp_path)
+    compose = tmp_path / "addons-src" / "paperless" / "docker-compose.yml"
+    compose.write_text("services:\n  mcp: !reset {}\n  db: {}\n")
+    gen_override.generate_addon_join_overrides(config_dir, REAL_REPO)
+    assert "its compose file has no service 'mcp'" in capsys.readouterr().err
+    assert not gen_override.link_override_path(config_dir, "paperless", "papaia-flow").exists()
+
+
+def test_a_network_under_reset_is_not_repeated_on_the_linked_service(tmp_path):
+    config_dir = _world(tmp_path)
+    compose = tmp_path / "addons-src" / "paperless" / "docker-compose.yml"
+    compose.write_text("services:\n  mcp:\n    networks: !reset [inner]\n  db: {}\n")
+    addon_side, _ = _generate(config_dir)
+    assert yaml.safe_load(addon_side.read_text())["services"]["mcp"]["networks"] == {
+        "default": {}, LINK: {},
+    }
