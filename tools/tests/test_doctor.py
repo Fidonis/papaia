@@ -1931,7 +1931,7 @@ def test_a_certificate_set_aside_for_a_name_conflict_is_shown_as_a_warning(stack
     check = result(run_doctor(stack, cert_enddate=lambda path, run: NOW + timedelta(days=80)),
                    "certs")
     item = next(c for c in check.details["certificates"] if c["path"].endswith("tls.crt.held"))
-    assert item["status"] == WARN and "name conflict" in item["note"]
+    assert item["status"] == WARN and "set aside" in item["note"]
 
 
 def test_no_certificates_means_skip(stack):
