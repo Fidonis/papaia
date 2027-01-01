@@ -671,15 +671,15 @@ def test_a_compose_service_named_like_a_core_service_is_refused(install):
     _write_yaml(core, {"services": {"keycloak": {}, "qdrant-mcp-tls": {}}})
     for name in ("keycloak", "qdrant-mcp-tls"):
         folder = _folder(install, [name], _block(name, [name]))
-        assert "name of a service of the core or of another module" in _refusal(install, folder)
+        assert "name of a service of the core;" in _refusal(install, folder)
 
 
 def test_the_names_of_the_core_pki_and_of_other_add_ons_are_taken(install):
     # papaia-lifecycle is asked for by the core's own request file; studio-db is a service of
     # another installed add-on.
-    for name in ("papaia-lifecycle", "studio-db"):
+    for name, who in (("papaia-lifecycle", "the core"), ("studio-db", "add-on 'studio'")):
         folder = _folder(install, [name], _block(name, [name]))
-        assert "name of a service of the core or of another module" in _refusal(install, folder)
+        assert f"name of a service of {who};" in _refusal(install, folder)
 
 
 def test_a_dns_name_of_another_server_is_refused_although_the_service_is_its_own(install):
@@ -782,27 +782,188 @@ def test_the_strict_profile_stops_on_a_name_of_the_core_the_standard_warns(insta
         pki.collect(install["config"], install["repo"])
 
 
-def test_the_strict_profile_only_holds_a_name_of_another_add_on(install):
-    other = install["addon"].parent / "other"
-    _write_yaml(other / "papaia-app.yaml", {"name": "other", "pki": _block("other", ["other"])})
-    _write_yaml(other / "docker-compose.yml", {"services": {"other": {}, "studio-db": {}}})
+def _install_later(install, name: str, compose: list[str], block: dict) -> Path:
+    """An add-on listed after the others in the deployment, as an install puts it."""
+    folder = install["addon"].parent / name
+    _write_yaml(folder / "papaia-app.yaml", {"name": name, "pki": block})
+    _write_yaml(folder / "docker-compose.yml", {"services": {n: {} for n in compose}})
     deployment = install["config"] / "deployment.yaml"
     doc = yaml.safe_load(deployment.read_text())
-    doc["addons"].append({"name": "other", "path": str(other), "active": True})
+    doc["addons"].append({"name": name, "path": str(folder), "active": True})
     deployment.write_text(yaml.safe_dump(doc))
+    return folder
+
+
+def test_the_strict_profile_only_holds_a_name_of_another_add_on(install):
+    # `other` comes after `studio` and asks for a name of its services: it gives way, with a
+    # warning, also under the strict profile; only a name of the core stops the run there.
+    _install_later(
+        install, "other", ["other", "studio-db"], _block("other", ["other", "studio-db"])
+    )
     env = install["config"] / ".env"
     env.write_text(env.read_text().replace("standard", "kritis"))
     held = [r for r in pki.collect(install["config"], install["repo"]) if r.hold]
-    assert {r.label for r in held} == {
-        "studio/studio-gateway", "studio/studio-db", "studio/studio-worker"
-    }
+    assert {r.label for r in held} == {"other/other"}
+    assert "add-on 'studio'" in held[0].hold
 
 
-def test_a_malformed_request_still_stops_the_issuance(install):
+def test_a_malformed_request_holds_that_add_on_only(install):
+    """A block that cannot be read is no reason to stop the core's or another add-on's
+    certificates: the add-on's own are set aside, named in a warning."""
+    _issue(install)
     manifest = {"name": "studio", "pki": {"services": [{"name": "studio-db", "bogus": 1}]}}
     _write_yaml(install["addon"] / "papaia-app.yaml", manifest)
-    with pytest.raises(pki.PkiError, match="bogus"):
-        pki.collect(install["config"], install["repo"])
+    result = _issue(install)
+    directory = pki.pki_dir(install["config"]) / "studio" / "studio-db"
+    assert not (directory / "tls.crt").exists() and (directory / "tls.crt.held").is_file()
+    assert any(w.startswith("studio/studio-db: not issued") and "bogus" in w
+               for w in result.warnings)
+    assert (pki.pki_dir(install["config"]) / "core" / "papaia-lifecycle" / "tls.crt").is_file()
+
+
+# ── one add-on's request never stops the issuance of the others ─────────────
+
+
+def test_a_request_for_two_services_of_its_compose_file_is_issued_at_start(install):
+    """An entry `api` with `dns: [api, proxy]`, both services of the add-on: the install
+    accepts it and so does every run of `start` and `pki renew`, the core's certificates
+    included."""
+    block = {"services": [{"name": "api", "uid": 1, "server": {"dns": ["api", "proxy"]}}]}
+    folder = _install_later(install, "acme", ["api", "proxy"], block)
+    manifest = yaml.safe_load((folder / "papaia-app.yaml").read_text())
+    assert pki.addon_refusal(
+        "acme", manifest, {}, addon_path=folder, config_dir=install["config"],
+        repo_root=install["repo"], newcomer=True,
+    ) is None
+    result = _issue(install)
+    assert {"acme/api", "core/papaia-lifecycle"} <= set(result.issued)
+    assert not result.warnings
+
+
+def test_a_dns_name_the_rule_refuses_holds_that_add_on_not_the_run(install):
+    """A name of the core asked for afterwards: `acme` is left out with a warning, the core
+    and `studio` are issued."""
+    block = _block("api", ["api", "flow-ingress"])
+    _install_later(install, "acme", ["api"], block)
+    result = _issue(install)
+    assert "core/papaia-lifecycle" in result.issued and "studio/studio-db" in result.issued
+    assert not any(label.startswith("acme/") for label in result.issued)
+    assert any(w.startswith("acme/api: not issued") and "flow-ingress" in w
+               for w in result.warnings)
+
+
+# ── only installed add-ons hold names ───────────────────────────────────────
+
+
+def test_a_removed_add_on_holds_no_name(install):
+    """`paperless-connect` was removed (its entry stays, inactive) and asked for
+    `paperless-mcp`: `paperless` is neither held back nor refused because of it."""
+    _install_later(install, "paperless-connect", ["paperless-mcp"],
+                   _block("paperless-mcp", ["paperless-mcp"]))
+    deployment = install["config"] / "deployment.yaml"
+    doc = yaml.safe_load(deployment.read_text())
+    doc["addons"][-1]["active"] = False
+    deployment.write_text(yaml.safe_dump(doc))
+    folder = _folder(install, ["paperless-mcp"], _block("paperless-mcp", ["paperless-mcp"]))
+    config, repo = install["config"], install["repo"]
+
+    assert "paperless-mcp" not in pki.holders(config, repo)
+    assert "paperless-mcp" not in pki.taken_names(config, repo)
+    assert _refusal(install, folder) is None
+    assert pki.newcomer_refusal("paperless", folder, config, repo) is None
+    # Installed next to the removed one, it is collected, not held.
+    _install_later(install, "paperless", ["paperless-mcp"],
+                   _block("paperless-mcp", ["paperless-mcp"]))
+    requests = pki.collect(config, repo)
+    assert not [r for r in requests if r.hold]
+    assert "paperless/paperless-mcp" in {r.label for r in requests}
+
+
+def test_the_message_names_who_holds_the_name(install):
+    folder = _folder(install, ["studio-db"], _block("studio-db", ["studio-db"]))
+    assert "name of a service of add-on 'studio'" in _refusal(install, folder)
+
+
+# ── of two add-ons with a name in common the later one gives way ────────────
+
+
+def test_of_two_add_ons_with_a_service_in_common_only_the_later_one_gives_way(install):
+    one = {"services": [{"name": "first", "uid": 1, "server": {"dns": ["first", "shared"]}}]}
+    two = {"services": [{"name": "second", "uid": 1, "server": {"dns": ["second", "shared"]}}]}
+    _install_later(install, "first", ["first", "shared"], one)
+    _issue(install)
+    root = pki.pki_dir(install["config"])
+    before = (root / "first" / "first" / "tls.crt").read_bytes()
+    _install_later(install, "second", ["second", "shared"], two)
+    result = _issue(install)
+    assert (root / "first" / "first" / "tls.crt").read_bytes() == before
+    assert not any(label.startswith("first/") for label in [*result.renewed, *result.removed])
+    assert not any(w.startswith("first/") for w in result.warnings)
+    assert any(w.startswith("second/second: not issued") and "add-on 'first'" in w
+               for w in result.warnings)
+    assert not (root / "second").exists()
+
+
+# ── the compose file as the core reads it ───────────────────────────────────
+
+
+def _compose(install, text: str, extra: dict[str, str] | None = None) -> Path:
+    folder = install["addon"].parent / "acme"
+    folder.mkdir(parents=True, exist_ok=True)
+    _write_yaml(folder / "papaia-app.yaml", {"name": "acme", "pki": _block("api", ["api"])})
+    (folder / "docker-compose.yml").write_text(text, encoding="utf-8")
+    for name, body in (extra or {}).items():
+        (folder / name).write_text(body, encoding="utf-8")
+    return folder
+
+
+def test_a_compose_file_with_a_merge_tag_is_read(install):
+    folder = _compose(install, "services:\n  api:\n    ports: !reset []\n    image: x\n")
+    assert pki.compose_services(folder) == {"api"}
+    assert _refusal(install, folder, "acme") is None
+
+
+def test_the_services_of_an_included_file_are_the_add_ons_own(install):
+    folder = _compose(
+        install,
+        "include:\n  - path: extra.yml\nservices:\n  web: {}\n",
+        {"extra.yml": "services:\n  api: {}\n"},
+    )
+    assert pki.compose_services(folder) == {"web", "api"}
+    assert _refusal(install, folder, "acme") is None
+
+
+@pytest.mark.parametrize("text", [
+    "services: [unterminated\n",
+    "include:\n  - missing.yml\nservices:\n  api: {}\n",
+    "include: extra.yml\nservices:\n  api: {}\n",
+    "include:\n  - path: oci://registry.example/x\nservices:\n  api: {}\n",
+])
+def test_an_install_refuses_a_compose_file_whose_services_cannot_be_determined(install, text):
+    folder = _compose(install, text)
+    assert pki.compose_services(folder) is None
+    why = _refusal(install, folder, "acme")
+    assert why and "cannot be determined" in why
+
+
+def test_at_start_an_unreadable_compose_file_keeps_the_certificates_it_has(install):
+    folder = _install_later(install, "acme", ["api"], _block("api", ["api"]))
+    _issue(install)
+    directory = pki.pki_dir(install["config"]) / "acme" / "api"
+    key, cert = (directory / "tls.key").read_bytes(), (directory / "tls.crt").read_bytes()
+    (folder / "docker-compose.yml").write_text("services: [unterminated\n", encoding="utf-8")
+    result = _issue(install)
+    assert (directory / "tls.key").read_bytes() == key
+    assert (directory / "tls.crt").read_bytes() == cert
+    assert not list(directory.glob("*.held")) and result.removed == []
+    assert any(w.startswith("acme/api: not issued") and "cannot be determined" in w
+               for w in result.warnings)
+    inventory = pki.read_inventory(install["config"])
+    entry = next(s for s in inventory["services"] if s["module"] == "acme")
+    assert entry["state"] == "held" and "server_not_after" in entry
+    # Readable again: issued as usual, nothing set aside.
+    _write_yaml(folder / "docker-compose.yml", {"services": {"api": {}}})
+    assert not _issue(install).warnings
 
 
 def test_the_newcomer_gives_way_to_a_certificate_request_already_held(install):
