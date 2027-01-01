@@ -237,24 +237,27 @@ def test_effects_the_audience_does_not_declare_are_not_assigned():
     assert any("not all declared by the exposing entry" in n for n in plan.notes)
 
 
-def test_the_file_refuses_an_audience_that_exchanges_tokens():
-    register = _registered(*ACME)
-    with pytest.raises(rs.RealmSyncError, match="exchanges tokens"):
-        _grants(register, ("svc-acme-sync", "papaia-data", "r", "confirmed"))
-
-
 @pytest.mark.parametrize(
     ("audience", "message"),
     [
+        ("papaia-data", "exchanges tokens"),
         ("mcp-qdrant", "own path"),
         ("papaia-people", "addon members allow"),
         ("papaia-audit", "own path"),
         ("mcp-knowledge-map", "persons only"),
+        ("papaia-manager-api", "control plane"),
+        ("mcp-paperless", "paperless-gate approve"),
     ],
 )
-def test_the_file_refuses_an_audience_with_a_path_of_its_own(audience, message):
-    with pytest.raises(rs.RealmSyncError, match=message):
-        _grants(REGISTER, ("svc-flow-events", audience, "r", "confirmed"))
+def test_a_row_for_an_audience_that_may_not_be_granted_loads_and_assigns_nothing(
+    audience, message
+):
+    register = _registered(*ACME)
+    assert message in rs.grantable_audience_refusal(register, audience)
+    grants = _grants(register, ("svc-acme-sync", audience, "r", "confirmed"))
+    plan = _plan(register, [_acme_module(("mcp-acme", audience)), _connect_module()], grants)
+    assert plan.service_grants == {}
+    assert _scopes(plan, "svc-acme-sync") == {SCOPE_ACME}
 
 
 def test_the_file_refuses_an_unknown_account_or_audience():
@@ -303,11 +306,11 @@ def _host(tmp_path: Path, *manifests: dict) -> tuple[Path, Path]:
     return config_dir, REAL_REPO
 
 
-PAPERLESS = "mcp-paperless"
+MSSQL = "mcp-mssql"
 SERVED = {
-    "name": "paperless",
+    "name": "mssql",
     "exposes": [{
-        "id": "paperless.mcp", "kind": "mcp", "audience": PAPERLESS,
+        "id": "mssql.mcp", "kind": "mcp", "audience": MSSQL,
         "identity": ["person", "service"], "operations": OPERATIONS,
     }],
 }
@@ -338,33 +341,33 @@ def test_the_registry_offers_services_and_an_add_on_audience_its_declared_effect
     offered = host["offers"]
     assert offered[CONNECT].module == CONNECT and "service" in offered[CONNECT].identity
     assert offered[CONNECT].effects == frozenset({"r", "w", "d"})
-    assert offered[PAPERLESS].effects == frozenset({"r", "w"})
+    assert offered[MSSQL].effects == frozenset({"r", "w"})
 
 
 def test_a_read_grant_is_confirmed_and_audited(host):
-    assert _decide(host, "svc-flow-events", PAPERLESS, ("r",)) == "confirmed"
+    assert _decide(host, "svc-flow-events", MSSQL, ("r",)) == "confirmed"
     path = rs.service_grants_path(host["config"])
     assert oct(path.stat().st_mode & 0o777) == "0o600"
     doc = yaml.safe_load(path.read_text())
     assert doc["format"] == rs.SERVICE_GRANTS_FORMAT
     assert doc["grants"] == [{
-        "account": "svc-flow-events", "audience": PAPERLESS, "effects": ["r"],
+        "account": "svc-flow-events", "audience": MSSQL, "effects": ["r"],
         "state": "confirmed", "confirmed_by": "host:anna",
     }]
     rows = [r for r in _audit(host["config"]) if r.get("event") == "exchange_right_changed"]
     assert len(rows) == 1 and rows[0]["result"] == "allowed"
-    assert "svc-flow-events/mcp-paperless" in json.dumps(rows[0])
+    assert "svc-flow-events/mcp-mssql" in json.dumps(rows[0])
 
 
 def test_a_write_grant_waits_for_a_second_person_while_four_eyes_is_on(host, monkeypatch):
     monkeypatch.setattr(rs, "self_approval_allowed", lambda _dir: False)
-    assert _decide(host, "svc-flow-events", PAPERLESS, ("r", "w")) == "waiting"
+    assert _decide(host, "svc-flow-events", MSSQL, ("r", "w")) == "waiting"
     counted, _ = rs.counted_service_grants(host["config"], host["register"])
     assert not counted[0].confirmed
     with pytest.raises(service_grants.GrantError, match="second person"):
-        _decide(host, "svc-flow-events", PAPERLESS, None)
+        _decide(host, "svc-flow-events", MSSQL, None)
     assert _audit(host["config"])[-1]["result"] == "denied"
-    assert _decide(host, "svc-flow-events", PAPERLESS, None, person="host:bert") == "confirmed"
+    assert _decide(host, "svc-flow-events", MSSQL, None, person="host:bert") == "confirmed"
     counted, _ = rs.counted_service_grants(host["config"], host["register"])
     assert counted[0].confirmed and counted[0].requested_by == "host:anna"
     assert counted[0].confirmed_by == "host:bert"
@@ -372,16 +375,16 @@ def test_a_write_grant_waits_for_a_second_person_while_four_eyes_is_on(host, mon
 
 def test_a_write_grant_is_confirmed_by_its_requester_while_four_eyes_is_off(host, monkeypatch):
     monkeypatch.setattr(rs, "self_approval_allowed", lambda _dir: True)
-    assert _decide(host, "svc-flow-events", PAPERLESS, ("w",)) == "confirmed"
+    assert _decide(host, "svc-flow-events", MSSQL, ("w",)) == "confirmed"
     rows = [r for r in _audit(host["config"]) if r.get("event") == "exchange_right_changed"]
     assert "selbstfreigabe" in json.dumps(rows[-1])
 
 
 def test_a_grant_can_be_narrowed_but_not_widened(host):
-    _decide(host, "svc-flow-events", PAPERLESS, ("r", "w"))
-    _decide(host, "svc-flow-events", PAPERLESS, ("r",))
+    _decide(host, "svc-flow-events", MSSQL, ("r", "w"))
+    _decide(host, "svc-flow-events", MSSQL, ("r",))
     with pytest.raises(service_grants.GrantError, match="revoke it first"):
-        _decide(host, "svc-flow-events", PAPERLESS, ("r", "w"))
+        _decide(host, "svc-flow-events", MSSQL, ("r", "w"))
 
 
 @pytest.mark.parametrize(
@@ -389,8 +392,8 @@ def test_a_grant_can_be_narrowed_but_not_widened(host):
     [
         ("svc-flow-events", "papaia-data", ("r",), "exchanges tokens"),
         ("svc-flow-events", "mcp-wiki", ("r",), "no installed module serves"),
-        ("svc-flow-events", PAPERLESS, ("d",), "does not declare the effect d"),
-        ("svc-nobody-here", PAPERLESS, ("r",), "not a registered service account"),
+        ("svc-flow-events", MSSQL, ("d",), "does not declare the effect d"),
+        ("svc-nobody-here", MSSQL, ("r",), "not a registered service account"),
         ("svc-flow-events", "mcp-nothing", ("r",), "not a registered audience"),
         ("svc-flow-events", "papaia-people", ("r",), "addon members allow"),
     ],
@@ -406,21 +409,21 @@ def test_a_grant_the_rules_refuse_is_not_recorded_and_the_refusal_is_audited(
 def test_an_audience_of_persons_only_is_refused(tmp_path, monkeypatch):
     monkeypatch.setattr(pa, "refresh_catalog", lambda *_a: None)
     manifest = {
-        "name": "paperless",
-        "exposes": [{"id": "paperless.mcp", "kind": "mcp", "audience": PAPERLESS,
+        "name": "mssql",
+        "exposes": [{"id": "mssql.mcp", "kind": "mcp", "audience": MSSQL,
                      "identity": ["person"], "operations": OPERATIONS}],
     }
     config_dir, repo_root = _host(tmp_path, manifest)
     register = rs.reading_register(config_dir)
     offered = service_grants.offers(config_dir, repo_root, register)
     with pytest.raises(service_grants.GrantError, match="admits persons only"):
-        service_grants.decide(config_dir, register, offered, "svc-flow-events", PAPERLESS,
+        service_grants.decide(config_dir, register, offered, "svc-flow-events", MSSQL,
                               ("r",), person="host:anna")
 
 
 def test_revoking_removes_the_grant_and_is_audited(host):
-    _decide(host, "svc-flow-events", PAPERLESS, ("r",))
-    service_grants.revoke(host["config"], host["register"], "svc-flow-events", PAPERLESS,
+    _decide(host, "svc-flow-events", MSSQL, ("r",))
+    service_grants.revoke(host["config"], host["register"], "svc-flow-events", MSSQL,
                           person="host:anna")
     rows = yaml.safe_load(rs.service_grants_path(host["config"]).read_text())["grants"]
     assert [r["state"] for r in rows] == ["revoked"]
@@ -428,18 +431,18 @@ def test_revoking_removes_the_grant_and_is_audited(host):
     assert counted == [] and notes == []
     assert "revoke" in json.dumps(_audit(host["config"])[-1])
     with pytest.raises(service_grants.GrantError, match="is revoked"):
-        service_grants.revoke(host["config"], host["register"], "svc-flow-events", PAPERLESS,
+        service_grants.revoke(host["config"], host["register"], "svc-flow-events", MSSQL,
                               person="host:anna")
     # Only an explicit approval grants it again.
-    assert _decide(host, "svc-flow-events", PAPERLESS, ("r",)) == "confirmed"
+    assert _decide(host, "svc-flow-events", MSSQL, ("r",)) == "confirmed"
     counted, _ = rs.counted_service_grants(host["config"], host["register"])
-    assert [(g.account, g.audience) for g in counted] == [("svc-flow-events", PAPERLESS)]
+    assert [(g.account, g.audience) for g in counted] == [("svc-flow-events", MSSQL)]
 
 
 def test_forget_removes_the_grants_of_an_uninstalled_add_on(host):
-    _decide(host, "svc-flow-events", PAPERLESS, ("r",))
+    _decide(host, "svc-flow-events", MSSQL, ("r",))
     assert service_grants.forget(host["config"], {"svc-acme-sync"}, {"mcp-other"}) == []
-    assert len(service_grants.forget(host["config"], set(), {PAPERLESS})) == 1
+    assert len(service_grants.forget(host["config"], set(), {MSSQL})) == 1
     assert yaml.safe_load(rs.service_grants_path(host["config"]).read_text())["grants"] == []
 
 
@@ -448,7 +451,7 @@ def test_forget_removes_the_grants_of_an_uninstalled_add_on(host):
 
 def _command(host, **fields) -> argparse.Namespace:
     base = {"config_dir": str(host["config"]), "repo_root": str(host["repo"]),
-            "account": "svc-flow-events", "audience": PAPERLESS, "effects": "r",
+            "account": "svc-flow-events", "audience": MSSQL, "effects": "r",
             "accept_grant": None, "json": False}
     return argparse.Namespace(**{**base, **fields})
 
@@ -470,11 +473,11 @@ def test_the_command_stops_with_4_until_its_hash_is_confirmed(host, capsys):
 
 
 def test_the_hash_covers_the_effects_and_what_serves_the_audience(host):
-    offer = host["offers"][PAPERLESS]
-    read = rs.ServiceGrant("svc-flow-events", PAPERLESS, ("r",), False)
-    write = rs.ServiceGrant("svc-flow-events", PAPERLESS, ("w",), False)
+    offer = host["offers"][MSSQL]
+    read = rs.ServiceGrant("svc-flow-events", MSSQL, ("r",), False)
+    write = rs.ServiceGrant("svc-flow-events", MSSQL, ("w",), False)
     assert service_grants.statement_hash(read, offer) != service_grants.statement_hash(write, offer)
-    other = service_grants.Offer(PAPERLESS, "other", offer.identity, offer.effects)
+    other = service_grants.Offer(MSSQL, "other", offer.identity, offer.effects)
     assert service_grants.statement_hash(read, offer) != service_grants.statement_hash(read, other)
 
 
@@ -859,9 +862,6 @@ def test_a_revoked_grant_is_not_brought_back_by_a_new_version(asking, capsys):
 
 
 def test_the_control_plane_is_never_granted(host):
-    with pytest.raises(rs.RealmSyncError, match="control plane"):
-        _grants(host["register"], ("svc-flow-events", "papaia-manager-api", "w", "confirmed",
-                                   PERSONS))
     with pytest.raises(service_grants.GrantError, match="control plane"):
         _decide(host, "svc-flow-events", "papaia-manager-api", ("w",))
 
@@ -903,27 +903,27 @@ def test_a_revoked_grant_is_not_brought_back_by_the_same_add_on_under_another_ac
 
 
 def test_approving_after_a_revocation_needs_the_hash_confirmation(host, capsys, monkeypatch):
-    _decide(host, "svc-flow-events", PAPERLESS, ("r",))
-    service_grants.revoke(host["config"], host["register"], "svc-flow-events", PAPERLESS,
+    _decide(host, "svc-flow-events", MSSQL, ("r",))
+    service_grants.revoke(host["config"], host["register"], "svc-flow-events", MSSQL,
                           person="host:anna")
     assert service_grants.cmd_approve(_command(host)) == 4
     digest = next(w for w in capsys.readouterr().err.split() if w.startswith("sha256:"))
-    assert _states_of(host["config"]) == [("svc-flow-events", PAPERLESS, "revoked")]
+    assert _states_of(host["config"]) == [("svc-flow-events", MSSQL, "revoked")]
     assert service_grants.cmd_approve(_command(host, accept_grant=digest)) == 0
-    assert _states_of(host["config"]) == [("svc-flow-events", PAPERLESS, "confirmed")]
+    assert _states_of(host["config"]) == [("svc-flow-events", MSSQL, "confirmed")]
 
 
 def test_approving_a_revoked_write_grant_needs_a_second_person(host, monkeypatch):
     monkeypatch.setattr(rs, "self_approval_allowed", lambda _dir: False)
-    _decide(host, "svc-flow-events", PAPERLESS, ("r", "w"))
-    _decide(host, "svc-flow-events", PAPERLESS, None, person="host:bert")
-    service_grants.revoke(host["config"], host["register"], "svc-flow-events", PAPERLESS,
+    _decide(host, "svc-flow-events", MSSQL, ("r", "w"))
+    _decide(host, "svc-flow-events", MSSQL, None, person="host:bert")
+    service_grants.revoke(host["config"], host["register"], "svc-flow-events", MSSQL,
                           person="host:bert")
-    assert _decide(host, "svc-flow-events", PAPERLESS, None, person="host:anna") == "waiting"
-    assert _states_of(host["config"]) == [("svc-flow-events", PAPERLESS, "pending")]
+    assert _decide(host, "svc-flow-events", MSSQL, None, person="host:anna") == "waiting"
+    assert _states_of(host["config"]) == [("svc-flow-events", MSSQL, "pending")]
     with pytest.raises(service_grants.GrantError, match="second person"):
-        _decide(host, "svc-flow-events", PAPERLESS, None, person="host:anna")
-    assert _decide(host, "svc-flow-events", PAPERLESS, None, person="host:bert") == "confirmed"
+        _decide(host, "svc-flow-events", MSSQL, None, person="host:anna")
+    assert _decide(host, "svc-flow-events", MSSQL, None, person="host:bert") == "confirmed"
 
 
 # ── the core's audiences are granted by a list, not by what they offer ──────
@@ -1001,20 +1001,81 @@ def test_a_revocation_holds_when_the_account_was_gone_before_it_was_revoked(
 def test_an_audience_two_modules_serve_is_not_granted():
     """The plan already refuses two modules for one client; the lookup the command uses
     names the same fault instead of taking one of them."""
-    offer = service_grants.Offer("mcp-paperless", "paperless", frozenset({"person", "service"}),
+    offer = service_grants.Offer(MSSQL, "mssql", frozenset({"person", "service"}),
                                  frozenset({"r"}), True)
-    why = service_grants.refusal(REGISTER, {"mcp-paperless": offer}, "svc-flow-events",
-                                 "mcp-paperless", ("r",))
+    why = service_grants.refusal(REGISTER, {MSSQL: offer}, "svc-flow-events", MSSQL, ("r",))
     assert why and "more than one module" in why
 
 
 def test_offers_marks_an_audience_two_installed_modules_serve(tmp_path):
-    other = {**SERVED, "name": "paperless-connect"}
-    other["exposes"] = [{**SERVED["exposes"][0], "id": "paperless-connect.mcp"}]
+    other = {**SERVED, "name": "mssql-connect"}
+    other["exposes"] = [{**SERVED["exposes"][0], "id": "mssql-connect.mcp"}]
     config_dir, repo_root = _host(tmp_path, SERVED, other)
     register = rs.reading_register(config_dir)
-    offer = service_grants.offers(config_dir, repo_root, register)[PAPERLESS]
-    assert offer.ambiguous and offer.module == "paperless"
-    why = service_grants.refusal(register, {PAPERLESS: offer}, "svc-flow-events", PAPERLESS,
+    offer = service_grants.offers(config_dir, repo_root, register)[MSSQL]
+    assert offer.ambiguous and offer.module == "mssql"
+    why = service_grants.refusal(register, {MSSQL: offer}, "svc-flow-events", MSSQL,
                                  ("r",))
     assert why and "more than one module" in why
+
+
+# ── a grant stays with what it was confirmed for ────────────────────────────
+
+
+BETA = (
+    ("mcp-beta", "audience", "beta"),
+    ("svc-beta-sync", "service-account", "beta"),
+)
+BOTH = [{"name": "get", "effect": "read"}, {"name": "put", "effect": "write"}]
+
+
+def _serving(name: str, audience: str, *accounts: dict) -> rs.Module:
+    entry = {"id": f"{name}.mcp", "kind": "mcp", "audience": audience,
+             "identity": ["service"], "operations": BOTH}
+    if accounts:
+        entry["service_accounts"] = list(accounts)
+    return rs.Module(name, [entry], {})
+
+
+def _beta(*audiences: str, effects=("read",)) -> rs.Module:
+    return _serving("beta", "mcp-beta", _account(
+        id="svc-beta-sync", roles=[], audiences=["mcp-beta", *audiences], effects=list(effects)
+    ))
+
+
+def test_a_grant_to_an_audience_the_serving_add_on_dropped_does_not_stop_the_plan():
+    before = _registered(*BETA, ("mcp-acme", "audience", "acme"))
+    after = _registered(*BETA, ("mcp-acme-next", "audience", "acme"))
+    row = ("svc-beta-sync", "mcp-acme", "r", "confirmed")
+    plan = _plan(before, [_serving("acme", "mcp-acme"), _beta("mcp-acme")], _grants(before, row))
+    assert plan.service_grants == {"mcp-acme": {"svc-beta-sync": ("r",)}}
+    plan = _plan(after, [_serving("acme", "mcp-acme-next"), _beta("mcp-acme")],
+                 _grants(after, row))
+    assert plan.service_grants == {}
+    assert _scopes(plan, "svc-beta-sync") == {after.exchange_scope("mcp-beta")}
+    assert any("inactive until the audience is installed" in n for n in plan.notes)
+
+
+def test_a_grant_counts_only_while_the_module_it_was_confirmed_for_serves_the_audience():
+    register = _registered(*ACME)
+    modules = [_flow_module(), _acme_module(())]
+    for served_by, assigned in (("acme", True), ("other", False)):
+        grants = _grants(register, ("svc-flow-events", "mcp-acme", "r", "confirmed",
+                                    {"served_by": served_by}))
+        plan = _plan(register, modules, grants)
+        assert bool(plan.service_grants) is assigned
+    assert any("confirmed while other served the audience" in n for n in plan.notes)
+
+
+def test_an_add_on_account_is_released_for_no_more_than_it_declares_now():
+    register = _registered(*BETA, *ACME)
+    persons = {"requested_by": "host:anna", "confirmed_by": "host:bert"}
+    grants = _grants(register, ("svc-beta-sync", "mcp-acme", "rw", "confirmed", persons))
+    modules = [_acme_module(()), _beta("mcp-acme")]
+    modules[0] = _serving("acme", "mcp-acme", _account(
+        id="svc-acme-sync", roles=[], audiences=["mcp-acme"], effects=["read"]
+    ))
+    plan = _plan(register, modules, grants)
+    assert plan.service_grants == {"mcp-acme": {"svc-beta-sync": ("r",)}}
+    assert addon_azp.released(plan, [], "mcp-acme") == {"svc-beta-sync": ["read"]}
+    assert any("released with r only" in n for n in plan.notes)

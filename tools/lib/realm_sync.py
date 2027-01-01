@@ -1444,6 +1444,9 @@ class ServiceGrant:
     # The add-on whose account asked for it, where one did: a revocation binds to it and the
     # audience, whatever the account is called later.
     module: str | None = None
+    # The module that served the audience when the grant was confirmed: the confirmation
+    # shows it, and the grant assigns nothing while another one serves the audience.
+    served_by: str | None = None
 
     @property
     def writes(self) -> bool:
@@ -1478,8 +1481,10 @@ _GRANT_ACCOUNT_RE = re.compile(r"\A[a-z][a-z0-9]*(-[a-z0-9]+)*\Z")
 def grantable_audience_refusal(register: Register, audience: str) -> str | None:
     """Why no service account is granted `audience` whatever its exposes entry says, None
     when it may be: an audience that exchanges tokens, one the core pairs itself, one with a
-    path of its own (the persons of papaia-people, the reading accounts) or one of persons
-    only."""
+    path of its own (the persons of papaia-people, the reading accounts, the accounts the
+    Paperless gate admits) or one of persons only."""
+    if audience == PAPERLESS_AUDIENCE:
+        return f"{audience} admits service accounts with 'papaia-ctl paperless-gate approve'"
     if audience in register.exchange_clients():
         return f"{audience} exchanges tokens and is never an audience"
     if audience in PLATFORM_AUDIENCES or audience in READ_ONLY_ACCOUNTS:
@@ -1509,13 +1514,15 @@ def parse_service_grants(doc: object, register: Register) -> list[ServiceGrant]:
         label = f"{label_file}: grant {index + 1}"
         if not isinstance(row, dict):
             raise RealmSyncError(f"{label}: must be a mapping")
-        _exact_keys({k: v for k, v in row.items() if k not in (*_PAIRING_PERSONS, "module")},
+        optional = (*_PAIRING_PERSONS, "module", "served_by")
+        _exact_keys({k: v for k, v in row.items() if k not in optional},
                     frozenset({"account", "audience", "effects", "state"}), label)
-        module = row.get("module")
-        if module is not None and not (
-            isinstance(module, str) and len(module) <= 64 and _GRANT_ACCOUNT_RE.match(module)
-        ):
-            raise RealmSyncError(f"{label}: module is not a module name")
+        module, served_by = row.get("module"), row.get("served_by")
+        for key, value in (("module", module), ("served_by", served_by)):
+            if value is not None and not (
+                isinstance(value, str) and len(value) <= 64 and _GRANT_ACCOUNT_RE.match(value)
+            ):
+                raise RealmSyncError(f"{label}: {key} is not a module name")
         persons = {k: _pairing_person(row.get(k), f"{label}: {k}") for k in _PAIRING_PERSONS}
         # An account that is gone (its add-on was upgraded to a version without it, a
         # platform account was renamed) keeps its row inactive, as a vanished audience does;
@@ -1528,13 +1535,13 @@ def parse_service_grants(doc: object, register: Register) -> list[ServiceGrant]:
             isinstance(account, str) and len(account) <= 64 and _GRANT_ACCOUNT_RE.match(account)
         ):
             raise RealmSyncError(f"{label}: {account!r} is not a name of a service account")
-        # The audience of an add-on that is gone keeps its grant recorded and inactive.
+        # The audience of an add-on that is gone, or one the register removed, keeps its grant
+        # recorded and inactive. Whether an audience may be granted is not decided here: the
+        # plan assigns nothing for one that may not, and `revoke` still reads the file.
         audience = row["audience"]
-        if not register.dormant_audience(audience):
+        removed = isinstance(audience, str) and audience in register._removed
+        if not (removed or register.dormant_audience(audience)):
             audience = register.check(audience, "audience", label)
-            refusal = grantable_audience_refusal(register, audience)
-            if refusal:
-                raise RealmSyncError(f"{label}: {refusal}")
         effects = row["effects"]
         if (
             not isinstance(effects, list)
@@ -1551,7 +1558,7 @@ def parse_service_grants(doc: object, register: Register) -> list[ServiceGrant]:
         grant = ServiceGrant(
             account, audience, tuple(e for e in EFFECTS if e in effects),
             row["state"] == "confirmed", persons["requested_by"], persons["confirmed_by"],
-            row["state"] == "revoked", module,
+            row["state"] == "revoked", module, served_by,
         )
         if grant.confirmed and grant.writes and (
             grant.requested_by is None or grant.confirmed_by is None
@@ -2885,7 +2892,13 @@ def build_plan(
     `service_grants` are the confirmed grants of service accounts to audiences another
     module serves for services (`counted_service_grants`, ADR 0060); without any the plan is
     the one it was before them."""
-    granted_pairs = frozenset((g.account, g.audience) for g in service_grants if g.confirmed)
+    # Only an audience a grant may name at all passes `account_limits`: the declaration of an
+    # account that names any other one is then read as it is without the grant.
+    granted_pairs = frozenset(
+        (g.account, g.audience) for g in service_grants
+        if g.confirmed and g.audience in register.audiences
+        and grantable_audience_refusal(register, g.audience) is None
+    )
     clients: dict[str, ClientSpec] = {}
     own_roles: dict[str, set[str]] = {}
     visible: set[str] = set()
@@ -3196,16 +3209,29 @@ def build_plan(
             why = f"not assigned: {refusal}"
         elif "service" not in identities.get(grant.audience, set()):
             why = f"not assigned: {grant.audience} offers no service identity"
+        elif grant.served_by not in (None, served_by.get(grant.audience)):
+            why = (
+                f"not assigned: confirmed while {grant.served_by} served the audience, which "
+                f"{served_by.get(grant.audience)} serves now; approve it again"
+            )
         elif not set(grant.effects) <= offered.get(grant.audience, set()):
             why = (
                 "not assigned: the effects are not all declared by the exposing entry "
                 f"({''.join(e for e in EFFECTS if e in offered.get(grant.audience, set()))})"
             )
+        effects = grant.effects
         if why is None:
             account = accounts[position]
+            installed = (account.id, "service-account") in register.installed
+            if installed:
+                # The account of an add-on is released for no more than it declares now,
+                # whatever was confirmed for an earlier version of it.
+                declared = {OPERATION_LETTERS.get(e) for e in account.effects}
+                effects = tuple(e for e in grant.effects if e in declared)
             if grant.audience in account.audiences:
-                pass
-            elif (account.id, "service-account") in register.installed:
+                if not effects:
+                    why = "inactive: the add-on's account declares none of these effects"
+            elif installed:
                 # An account of an installed add-on reaches what it asks for and what the
                 # operator confirmed: a request that is gone takes the grant with it.
                 why = "inactive: the add-on no longer asks for the audience"
@@ -3215,6 +3241,11 @@ def build_plan(
                 accounts[position] = replace(
                     account, audiences=(*account.audiences, grant.audience)
                 )
+        if why is None and effects != grant.effects:
+            notes.append(
+                f"{text}: released with {''.join(effects)} only, the effects the add-on's "
+                "account declares"
+            )
         if why is not None:
             notes.append(f"{text}: {why}")
             if position is not None and _granted_only(register, accounts[position], grant.audience):
@@ -3226,7 +3257,7 @@ def build_plan(
                                     if a != grant.audience),
                 )
             continue
-        granted_active.setdefault(grant.audience, {})[grant.account] = grant.effects
+        granted_active.setdefault(grant.audience, {})[grant.account] = effects
 
     members: dict[str, Account] = {}
     readers: dict[str, str] = {}  # audience of READ_ONLY_ACCOUNTS -> the account holding it
