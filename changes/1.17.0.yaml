@@ -43,3 +43,10 @@ entries:
       journal, and `papaia-ctl start` applies it again after a restore. An erasure run before this
       release is in no journal: after restoring a restore point from before it, erase that person
       again.
+  - id: core.delegation-consent
+    kind: info
+    title: An add-on can have a person asked before it gets a delegation
+    explanation: >
+      An add-on that acts for a person while she is away can now have the identity provider ask her
+      for consent, after the sign-in and with a sentence of the add-on. Add-ons that do not declare
+      such a sentence behave as before.

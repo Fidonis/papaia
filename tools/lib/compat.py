@@ -44,7 +44,15 @@ from pathlib import Path
 
 import yaml
 
-from . import client_addresses, decision_clients, exposes, gateway_address, revocations, semver
+from . import (
+    client_addresses,
+    decision_clients,
+    delegation_consent,
+    exposes,
+    gateway_address,
+    revocations,
+    semver,
+)
 
 STATUS_OK = "OK"
 STATUS_INCOMPATIBLE = "INCOMPATIBLE"
@@ -197,6 +205,12 @@ ADDON_API_GENERATIONS: dict[int, str] = {
         " approved pairing to `papaia-prefs` the tool server exchanges a token it received for"
         " one that reads the person's preferences (ADR 0046, docs/architecture.md)"
     ),
+    35: (
+        "`delegation_consent`: the person is asked for consent at the identity provider"
+        " when she gives the add-on a delegation, with a sentence of the add-on in German"
+        " and English; the holder's client requires consent and may ask for the scope"
+        " `<module>:delegation.consent` (docs/architecture.md)"
+    ),
 }
 
 # Manifest keys that need a core of at least this generation. A core below it
@@ -255,6 +269,9 @@ GENERATION_FEATURES: dict[str, int] = {
     # A core below 33 refuses the field as unknown and stops the render of the exit, so no
     # add-on has its allow list rendered until the add-on is removed.
     "networks.egress.operator_hosts": 33,
+    # A core below 35 would install the add-on and never have the person asked; the scope the
+    # add-on relies on would not exist, so nobody could give it a delegation.
+    "delegation_consent": 35,
 }
 
 INGRESS_AXIS = "integration.nginx"
@@ -269,12 +286,14 @@ CHECKS_AXIS = "checks"
 REVOCATIONS_AXIS = revocations.MANIFEST_KEY
 CLIENT_ADDRESSES_AXIS = client_addresses.KEY
 DECISION_CLIENTS_AXIS = decision_clients.KEY
+DELEGATION_CONSENT_AXIS = delegation_consent.KEY
 
 # Every top-level key of a manifest this core reads or that describes the add-on. A key
 # outside the set has no effect here, which the operator is told.
 MANIFEST_KEYS = frozenset({
     "actions", "addon_repo", "checks", "client_addresses", "client_keys", "components",
-    "decision_clients", "description", "env_prompts", "env_replace_secrets", "events",
+    "decision_clients", "delegation_consent", "description", "env_prompts",
+    "env_replace_secrets", "events",
     "exports", "exposes", "install_notes", "integration", "knowledge", "local_ca_env",
     "module_members", "name", "networks", "papaia_compat", "personal_settings", "pki",
     "requires", "revocations", "version", "volumes", "work",
@@ -1111,7 +1130,7 @@ def manifest_generation_features(manifest: dict) -> list[tuple[str, int]]:
     used: list[tuple[str, int]] = []
     for key in (
         "exposes", "personal_settings", "pki", "volumes", "events", "checks", "revocations",
-        "module_members",
+        "module_members", "delegation_consent",
     ):
         if manifest.get(key) is not None:
             used.append((key, GENERATION_FEATURES[key]))
@@ -1363,6 +1382,12 @@ def evaluate_addon(
         decision_clients.check_manifest(manifest, name)
     except decision_clients.DecisionClientError as exc:
         return CompatResult(name, STATUS_ERROR, axis=DECISION_CLIENTS_AXIS, reason=str(exc))
+
+    # The sentence a person is asked with when she gives the add-on a delegation.
+    try:
+        delegation_consent.check_manifest(manifest, name)
+    except delegation_consent.DelegationConsentError as exc:
+        return CompatResult(name, STATUS_ERROR, axis=DELEGATION_CONSENT_AXIS, reason=str(exc))
 
     # The erasure journals at the backup target (PLT-66): the core alone mounts them, each
     # module its own file. A compose file that mounts the target would let the add-on write

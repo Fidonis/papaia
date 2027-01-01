@@ -1,0 +1,112 @@
+"""What a person is asked at the identity provider when she gives a delegation: the manifest
+key `delegation_consent`.
+
+An add-on that holds delegations (`exposes[].delegation`) can have the identity provider ask
+the person for consent, after the sign-in and with a sentence of the add-on:
+
+    delegation_consent:
+      de: "Nachrichten von Ihren verbundenen Geräten starten Abläufe in Ihrem Namen."
+      en: "Messages from your connected devices start workflows in your name."
+
+`papaia-ctl realm sync` then sets "Consent required" on the client that holds the add-on's
+delegations and gives it the optional scope `<module>:delegation.consent`
+(`flow:delegation.consent` for `papaia-flow`), whose text on the consent page is the sentence
+in the language of the page. The scope adds nothing else to a token, no audience, role or
+claim. It stands in the `scope` of the token answer, so the add-on can tell that the person was
+asked, and refuse a delegation without it. Every other client loses the scope.
+
+The add-on asks for it with `scope=... <module>:delegation.consent` and, to have the person
+asked each time and not the first time only, `prompt=login consent`. A core that did not set it
+up answers `invalid_scope`.
+
+The add-on names the sentence only, never the client or the scope. An add-on that holds no
+delegations is refused, and so is a text that is not one plain sentence in both languages.
+"""
+
+from __future__ import annotations
+
+import re
+from dataclasses import dataclass
+
+KEY = "delegation_consent"
+LANGUAGES = ("de", "en")
+MIN_LENGTH, MAX_LENGTH = 10, 200
+SUFFIX = ":delegation.consent"
+TEXT_KEY_PREFIX = "papaia.delegation."
+_PREFIX = "papaia-"
+# A page of the identity provider shows the text as it is. No braces: they are placeholders
+# of its message format. No links, no markup, no control or direction-changing characters.
+_TEXT_RE = re.compile(
+    "[^\\x00-\\x1f\\x7f<>{}\\u2028\\u2029\\u200b-\\u200f\\u202a-\\u202e\\u2060-\\u2069\\ufeff]*"
+)
+_LINK_RE = re.compile(r"[A-Za-z][A-Za-z0-9+.-]*://|[Ww]{3}\.|javascript:|\]\(", re.IGNORECASE)
+
+
+class DelegationConsentError(ValueError):
+    """A declaration that is refused; the message names the field and the reason."""
+
+
+@dataclass(frozen=True)
+class Consent:
+    """The scope a delegation holder gets, and its text per language."""
+
+    scope: str
+    text_key: str
+    texts: dict[str, str]
+
+    def messages(self, language: str) -> dict[str, str]:
+        """The text as a message of the identity provider, whose format reads a single
+        quote as the begin of a quotation and two as one quote."""
+        return {self.text_key: self.texts[language].replace("'", "''")}
+
+
+def scope_name(module: str) -> str:
+    return module.removeprefix(_PREFIX) + SUFFIX
+
+
+def is_consent_scope(name: str) -> bool:
+    return name.endswith(SUFFIX) and name != SUFFIX
+
+
+def text_key(scope: str) -> str:
+    """The key of the text of a consent scope among the messages of the realm."""
+    return TEXT_KEY_PREFIX + scope.removesuffix(SUFFIX)
+
+
+def parse(value: object, module: str) -> Consent:
+    if not isinstance(value, dict):
+        raise DelegationConsentError(f"{KEY} must be a mapping with a text in de and en")
+    unknown = sorted(str(k) for k in set(value) - set(LANGUAGES))
+    if unknown:
+        raise DelegationConsentError(f"{KEY}: unknown field {', '.join(unknown)[:200]}")
+    texts = {}
+    for language in LANGUAGES:
+        text = value.get(language)
+        if not isinstance(text, str) or text != text.strip():
+            raise DelegationConsentError(f"{KEY}.{language} must be a text without outer blanks")
+        if not MIN_LENGTH <= len(text) <= MAX_LENGTH:
+            raise DelegationConsentError(
+                f"{KEY}.{language} must have {MIN_LENGTH} to {MAX_LENGTH} characters"
+            )
+        if not _TEXT_RE.fullmatch(text) or _LINK_RE.search(text):
+            raise DelegationConsentError(
+                f"{KEY}.{language} must be plain text in one line, without markup, braces or links"
+            )
+        texts[language] = text
+    scope = scope_name(module)
+    return Consent(scope, text_key(scope), texts)
+
+
+def check_manifest(manifest: dict, name: str) -> None:
+    """The declaration of an add-on's manifest; without the key there is nothing to check.
+    Whether the module may hold delegations at all is checked where `exposes` is read."""
+    if manifest.get(KEY) is None:
+        return
+    declared = manifest.get("name")
+    parse(manifest[KEY], declared if isinstance(declared, str) and declared else name)
+    exposes = manifest.get("exposes")
+    if not any(
+        isinstance(entry, dict) and entry.get("delegation") is not None
+        for entry in (exposes if isinstance(exposes, list) else ())
+    ):
+        raise DelegationConsentError(f"{KEY}: no entry of exposes declares a delegation")

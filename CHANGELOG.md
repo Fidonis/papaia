@@ -31,6 +31,12 @@ based on merged pull requests; this file mirrors the published releases.
 
 ### Added
 
+- **Consent of the person when an add-on gets a delegation** (manifest key `delegation_consent`,
+  add-on contract generation 35). An add-on that holds delegations can have the identity provider
+  ask the person, after the sign-in and with a sentence of the add-on in German and English. The
+  realm sync switches "Consent required" on at the client that holds them and gives it the scope
+  `<module>:delegation.consent`, by which the add-on can tell that the person was asked
+  (`docs/architecture.md`, "Delegation consent"). Without the key nothing changes.
 - **Exact egress hosts set by the operator** (add-on contract generation 33). An add-on that
   declares a frame under `networks.egress.operator_hosts` (`*.example.org`) gets the exact hosts
   the operator lists for it in `security/egress-operator-hosts.yaml`, on port 443, for hosts

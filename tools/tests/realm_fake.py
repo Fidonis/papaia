@@ -86,6 +86,7 @@ class FakeRealm:
     def __init__(self) -> None:
         self._ids = itertools.count(1)
         self.writes: list[tuple[str, str]] = []
+        self.texts: dict[str, dict[str, str]] = {}
         self.roles: dict[str, dict] = {}
         self.scopes: dict[str, dict] = {}
         self.clients: dict[str, dict] = {}
@@ -474,6 +475,18 @@ class FakeRealm:
                 return copy.deepcopy(self.realm)
             if method == "PUT":
                 self.realm.update(copy.deepcopy(body))
+                return None
+        # The messages of the realm per language: a POST adds and replaces, it drops nothing.
+        m = re.fullmatch(r"/localization/([a-z]{2})(?:/([^/]+))?", route)
+        if m:
+            texts = self.texts.setdefault(m.group(1), {})
+            if method == "GET":
+                return dict(texts)
+            if method == "POST":
+                texts.update(body)
+                return None
+            if method == "DELETE":
+                del texts[urllib.parse.unquote(m.group(2))]
                 return None
         if route == "/groups" and method == "GET":
             # The fake's groups are flat: top level only, no children.

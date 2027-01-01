@@ -115,6 +115,11 @@ What it manages:
   (lib/decision_clients.py), without mapper or role, as an optional scope of these clients
   and of no other; it goes with the declaration. A scope of that form that no add-on declares
   and the sync never managed is left as it is;
+- the question a person answers when she gives a delegation (`delegation_consent` of a
+  manifest, lib/delegation_consent.py): "Consent required" on the client that holds the
+  add-on's delegations, its optional scope `<module>:delegation.consent`, and the add-on's
+  sentence in German and English among the messages of the realm; scope and sentence go with
+  the declaration, the switch stays on;
 - the public keys of module clients (`client_keys[]` of a manifest, lib/client_keys.py):
   for each client the module owns and declares, `client-jwt` and exactly the public JWK
   set of the file the module wrote to its add-on configuration folder; a changed file is
@@ -237,6 +242,7 @@ from . import (
 from . import client_addresses as ca
 from . import client_keys as ck
 from . import decision_clients as dc
+from . import delegation_consent as consent
 from . import keycloak_role_sync as kcs
 from . import realm_hardening as rh
 from . import service_account_keys as sak
@@ -1431,6 +1437,8 @@ class Module:
     hosts: dict[str, str] = field(default_factory=dict)
     # `decision_clients:` of the manifest as declared (None: not declared).
     decision_clients: object = None
+    # `delegation_consent:` of the manifest as declared (None: not declared).
+    delegation_consent: object = None
     # `module_members:` of the manifest as declared (None: not declared).
     module_members: object = None
     # Set where the add-on is not what was confirmed (ADR 0049): why. Its manifest is not
@@ -1574,6 +1582,7 @@ def load_modules(
                 host_keys=ca.host_keys_of(manifest),
                 hosts=hosts,
                 decision_clients=manifest.get(dc.KEY),
+                delegation_consent=manifest.get(consent.KEY),
                 module_members=manifest.get(MEMBERS_KEY),
             )
         )
@@ -1703,6 +1712,8 @@ class ClientSpec:
     key_refused: bool = False
     # Issues tokens for persons and maps `person_id` itself (PERSON_ID_MAPPER).
     person_id: bool = False
+    # Holds delegations whose add-on has the person asked (`delegation_consent`).
+    consent_required: bool = False
 
     @property
     def service_account(self) -> bool:
@@ -1747,6 +1758,9 @@ class ClientSpec:
         )
         if authenticator:
             rep["clientAuthenticatorType"] = authenticator
+        if self.consent_required:
+            # Named only where it is on: switched on by hand for another client, it stays.
+            rep["consentRequired"] = True
         return rep
 
 
@@ -1913,6 +1927,8 @@ class Plan:
     client_addresses: dict[str, rh.ClientUris] = field(default_factory=dict)
     # The scopes for deciding the approvals of an add-on (`decision_clients`).
     decision_scopes: frozenset[str] = frozenset()
+    # What a person is asked when she gives a delegation (`delegation_consent`), by scope.
+    consents: dict[str, consent.Consent] = field(default_factory=dict)
     # Clients of the core that exist only while something needs them and are deleted
     # otherwise: the chat relay without a confirmed opt-in or a chat (ADR 0029).
     retired: frozenset[str] = frozenset()
@@ -2914,6 +2930,7 @@ def build_plan(
             )
     client_addresses = _plan_client_addresses(register, modules, clients, notes)
     decision_scopes = _plan_decision_scopes(register, modules, clients)
+    consents = _plan_consents(modules, clients, holders)
 
     # Service accounts: one client each, with the scopes of its installed audiences only.
     # It obtains an audience with client_credentials and scope=aud-<a>; no exchange.
@@ -3087,6 +3104,7 @@ def build_plan(
         template_scopes=template_scopes,
         client_addresses=client_addresses,
         decision_scopes=decision_scopes,
+        consents=consents,
         retired=frozenset() if chat_relay.RELAY in clients else frozenset({chat_relay.RELAY}),
         chat_clients=relay_chats,
         scope_roles=scope_roles,
@@ -3381,6 +3399,31 @@ def _plan_decision_scopes(
             planned.add(scope)
             spec.optional_scopes.add(scope)
     return frozenset(planned)
+
+
+def _plan_consents(
+    modules: list[Module], clients: dict[str, ClientSpec], holders: set[str]
+) -> dict[str, consent.Consent]:
+    """`delegation_consent`: the client that holds the module's delegations requires consent
+    and may ask for the scope with the module's sentence. Checked here, before any write."""
+    planned: dict[str, consent.Consent] = {}
+    of_module = dict(HOLDERS.values())
+    for module in modules:
+        if module.delegation_consent is None:
+            continue
+        label = f"module {module.name}"
+        try:
+            asked = consent.parse(module.delegation_consent, module.name)
+        except consent.DelegationConsentError as exc:
+            raise RealmSyncError(f"{label}: {exc}") from None
+        holder = of_module.get(module.name)
+        spec = clients.get(holder) if holder in holders else None
+        if spec is None:
+            raise RealmSyncError(f"{label}: {consent.KEY}: the module declares no delegation")
+        planned[asked.scope] = asked
+        spec.optional_scopes.add(asked.scope)
+        spec.consent_required = True
+    return planned
 
 
 def _plan_client_keys(
@@ -4195,11 +4238,26 @@ def _same_mapper(mapper: dict, wanted: dict) -> bool:
     )
 
 
+def _is_declared_scope(name: str) -> bool:
+    """The form of a scope an add-on's manifest asks for; an operator may use it, too."""
+    return dc.is_decision_scope(name) or consent.is_consent_scope(name)
+
+
+def _consent_attributes(asked: consent.Consent) -> dict[str, str]:
+    return {
+        **_SCOPE_ATTRIBUTES,
+        "display.on.consent.screen": "true",
+        "consent.screen.text": f"${{{asked.text_key}}}",
+    }
+
+
 def _assigned_per_client(scope_name: str) -> bool:
     """A scope that carries a right, by the form of its name (`_Reconciler._taken_back`
     says which of them the sync removes)."""
     return (
-        scope_name == OFFLINE or is_exchange_scope(scope_name) or dc.is_decision_scope(scope_name)
+        scope_name == OFFLINE
+        or is_exchange_scope(scope_name)
+        or _is_declared_scope(scope_name)
     )
 
 
@@ -4377,7 +4435,8 @@ class _Reconciler(_Actions):
         self.roles()
         self.exchange_scopes()
         self.exchange_scope_roles()
-        self.decision_scopes()
+        self.consent_texts()
+        self.declared_scopes()
         self.realm_defaults()
         self.shared_scopes()
         self.person_scope()
@@ -4401,7 +4460,7 @@ class _Reconciler(_Actions):
         # Policies before stale scopes: a policy may only name a scope that exists.
         self.client_policies()
         self.stale_exchange_scopes()
-        self.stale_decision_scopes()
+        self.stale_declared_scopes()
         # Fresh: an update names all attributes, and `client` may just have changed some.
         self.harden_clients(self._clients() if self.apply else clients)
         # Last: the policy refuses an update of a managed client without PKCE S256, which
@@ -4843,22 +4902,56 @@ class _Reconciler(_Actions):
                     f"/client-scopes/{scope['id']}",
                 )
 
-    # decision scopes ------------------------------------------------------
+    # scopes of the manifests (decision_clients, delegation_consent) --------
     def _taken_back(self, name: str, scopes: dict[str, dict]) -> bool:
         """Whether the sync takes the scope from whoever the plan does not give it to:
-        `offline_access`, an exchange scope, and a decision scope an add-on declares or the
-        sync manages. Any other scope of that form is the operator's own."""
-        if not dc.is_decision_scope(name):
+        `offline_access`, an exchange scope, and a decision or consent scope an add-on
+        declares or the sync manages. Any other scope of that form is the operator's own."""
+        if not _is_declared_scope(name):
             return _assigned_per_client(name)
         attributes = (scopes.get(name) or {}).get("attributes") or {}
-        return name in self.plan.decision_scopes or attributes.get(MANAGED) == "true"
+        return name in self._declared_scopes() or attributes.get(MANAGED) == "true"
 
-    def decision_scopes(self) -> None:
-        """The scopes of `decision_clients`: a name in the token and nothing else. Every
-        mapper and every role mapping is removed, also from a scope that was created by
-        hand and is adopted here."""
+    def _declared_scopes(self) -> dict[str, dict[str, str]]:
+        """The scopes the manifests ask for, with the attributes each has."""
+        decisions = {name: dict(_SCOPE_ATTRIBUTES) for name in self.plan.decision_scopes}
+        asked = {name: _consent_attributes(c) for name, c in self.plan.consents.items()}
+        return decisions | asked
+
+    def consent_texts(self) -> None:
+        """The sentences of `delegation_consent` among the messages of the realm, and none
+        of an add-on that no longer declares one. Before the scopes that show them."""
+        for language in consent.LANGUAGES:
+            have = self.call("GET", f"/localization/{language}") or {}
+            wanted: dict[str, str] = {}
+            for asked in self.plan.consents.values():
+                wanted |= asked.messages(language)
+            for key in sorted(wanted):
+                if have.get(key) == wanted[key]:
+                    continue
+                self.do(
+                    Change("realm", kcs._REALM, f"text {key} ({language}) set", "set_text"),
+                    "POST",
+                    f"/localization/{language}",
+                    {key: wanted[key]},
+                )
+            for key in sorted(set(have) - set(wanted)):
+                if key.startswith(consent.TEXT_KEY_PREFIX):
+                    self.do(
+                        Change(
+                            "realm", kcs._REALM, f"text {key} ({language}) removed",
+                            "remove_text", "config_changed", "delete",
+                        ),
+                        "DELETE",
+                        f"/localization/{language}/{urllib.parse.quote(key)}",
+                    )
+
+    def declared_scopes(self) -> None:
+        """The scopes of `decision_clients` and `delegation_consent`: a name in the token and
+        nothing else. Every mapper and every role mapping is removed, also from a scope that
+        was created by hand and is adopted here."""
         scopes = self._scopes()
-        for name in sorted(self.plan.decision_scopes):
+        for name, attributes in sorted(self._declared_scopes().items()):
             scope = scopes.get(name)
             if scope is None:
                 self.do(
@@ -4870,12 +4963,12 @@ class _Reconciler(_Actions):
                     {
                         "name": name,
                         "protocol": "openid-connect",
-                        "attributes": dict(_SCOPE_ATTRIBUTES),
+                        "attributes": attributes,
                         "protocolMappers": [],
                     },
                 )
                 continue
-            self.scope_settings(name, scope)
+            self.scope_settings(name, scope, wanted=attributes)
             self.scope_roles(name, scope["id"], set(), "exchange_right_changed")
             for mapper in scope.get("protocolMappers") or []:
                 self.do(
@@ -4891,11 +4984,12 @@ class _Reconciler(_Actions):
                     f"/client-scopes/{scope['id']}/protocol-mappers/models/{mapper['id']}",
                 )
 
-    def stale_decision_scopes(self) -> None:
-        """A managed decision scope no installed add-on declares is removed."""
+    def stale_declared_scopes(self) -> None:
+        """A managed decision or consent scope no installed add-on declares is removed."""
+        declared = self._declared_scopes()
         for name, scope in sorted(self._scopes().items()):
             managed = (scope.get("attributes") or {}).get(MANAGED) == "true"
-            if managed and dc.is_decision_scope(name) and name not in self.plan.decision_scopes:
+            if managed and _is_declared_scope(name) and name not in declared:
                 self.do(
                     Change(
                         "client-scope",
@@ -4972,13 +5066,20 @@ class _Reconciler(_Actions):
                 mapper,
             )
 
-    def scope_settings(self, name: str, scope: dict, event: str = "exchange_right_changed") -> None:
+    def scope_settings(
+        self,
+        name: str,
+        scope: dict,
+        event: str = "exchange_right_changed",
+        *,
+        wanted: dict[str, str] = _SCOPE_ATTRIBUTES,
+    ) -> None:
         """Protocol and attributes of a managed scope. A scope that a module's own
         setup created is adopted: it gets `papaia.managed=true`, so revoking the last
         confirmed pairing of an exchange scope removes it."""
         attributes = dict(scope.get("attributes") or {})
         drift = ["protocol"] if scope.get("protocol") != "openid-connect" else []
-        drift += sorted(k for k, v in _SCOPE_ATTRIBUTES.items() if attributes.get(k) != v)
+        drift += sorted(k for k, v in wanted.items() if attributes.get(k) != v)
         if not drift:
             return
         action = (
@@ -4986,7 +5087,7 @@ class _Reconciler(_Actions):
             if attributes.get(MANAGED) != "true"
             else f"settings corrected ({', '.join(drift)})"
         )
-        attributes.update(_SCOPE_ATTRIBUTES)
+        attributes.update(wanted)
         self.do(
             Change("client-scope", name, action, "update_scope", event),
             "PUT",
@@ -5648,7 +5749,8 @@ class _Reconciler(_Actions):
         `aud-*` scope (managed clients get exactly their planned scopes in `client`;
         pairings name only register clients, which are managed once installed). A holder
         or register client without an installed module is treated like any other client.
-        A decision scope has only the clients its add-on names (`decision_clients`).
+        A decision scope has only the clients its add-on names (`decision_clients`), a consent
+        scope only the holder of its add-on's delegations.
         Bearer-only clients never obtain a token, so a scope there has no effect, unless
         the client has token exchange switched on: no client with token exchange keeps an
         `aud-*` scope. Keycloak's own `realm-management` is bearer-only without exchange
@@ -5732,10 +5834,11 @@ class _Reconciler(_Actions):
         """No client that exchanges tokens is an audience, the chain holder aside: no
         scope `aud-<client>` and no audience mapper naming it, on any client scope or any
         client. Managed clients, Keycloak's shared scopes, the exchange scopes and the
-        decision scopes are already checked above (they carry no foreign audience at all)."""
+        scopes of the manifests are already checked above (they carry no foreign audience at
+        all)."""
         never = self.plan.never_audiences
         checked = DEFAULT_SCOPES | {OFFLINE} | set(self.plan.exchange_scopes)
-        checked |= self.plan.decision_scopes
+        checked |= set(self._declared_scopes())
         if self.plan.person_scope:
             checked |= {PERSON_SCOPE}
         for name, scope in sorted(self._scopes().items()):
