@@ -623,6 +623,26 @@ def test_standard_mounts_nothing_for_hosts_that_need_nothing(tmp_path):
     assert not path.exists()
 
 
+@pytest.mark.skipif(
+    not hasattr(os, "geteuid") or os.geteuid() == 0, reason="needs an account that modes stop"
+)
+@pytest.mark.parametrize("closed", ["nginx-data", "proxy_host", "3.conf"])
+def test_hosts_the_operator_may_not_read_keep_the_certificates(tmp_path, closed):
+    """The proxy gives its data directory to root; made under `umask 077` it is closed to an
+    operator without root, and no command of papaia-ctl may end there."""
+    config, _ = _install(tmp_path, "standard")
+    host = _stored_host(config, "  proxy_pass http://me-web:8000;\n")
+    path = next(p for p in (host, *host.parents) if p.name == closed)
+    mode = path.stat().st_mode
+    path.chmod(0)
+    try:
+        gen_override.generate_overrides(config, REPO)
+    finally:
+        path.chmod(mode)
+    written = yaml.safe_load((config / "overrides" / module_tls.OVERRIDE).read_text())
+    assert written == module_tls.edge_override()
+
+
 _RELEASE_HARNESS = """
 set -euo pipefail
 CONFIG_DIR="@CONFIG@" REPO_ROOT="@CONFIG@/repo" COMPOSE_FILE="@CONFIG@/core.yml"
