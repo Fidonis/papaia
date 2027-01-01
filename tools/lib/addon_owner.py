@@ -36,6 +36,12 @@ _PS_FORMAT = "\t".join(
      '{{.Label "' + _PROJECT_LABEL + '.environment_file"}}', "{{.Networks}}")
 )  # fmt: skip
 _VOLUME_FORMAT = '{{.Label "' + _PROJECT_LABEL + '"}}\t{{.Name}}'
+# Said before any other way out: containers left behind by an installation that was removed
+# look like those of a live one, and another project would leave the add-on's data behind.
+_LEFT_BEHIND = (
+    "If that installation is gone, remove these containers ('docker rm', after 'docker stop'"
+    " for one that runs; volumes stay) and run the command again."
+)
 _OVERRIDE = re.compile(r"(?P<config>.+)/overrides/addons/docker-compose\.[^/]+\.yml")
 
 Run = Callable[[Sequence[str]], status.CommandResult]
@@ -136,24 +142,24 @@ def refusal(
         text = (
             f"the Compose project '{project}' of add-on '{name}' belongs to another"
             f" installation on this host: {', '.join(sorted(names))} started from the"
-            f" configuration {config}. Nothing was changed."
+            f" configuration {config}. Nothing was changed. {_LEFT_BEHIND}"
         )
         if install:
             if deployment.has_settings(config_dir, name):
                 return (
-                    f"{text} This configuration keeps settings of the add-on from before"
-                    f" ({config_dir / 'addons' / name}), which name that project. 'papaia-ctl"
-                    f" addon forget {name}' removes them, or delete the folder when the name is"
-                    " not held; generated secrets go with it. In an environment of its own"
-                    " (`setup --env`) a later install then gets a project of its own."
+                    f"{text} Otherwise: this configuration keeps settings of the add-on from"
+                    f" before ({config_dir / 'addons' / name}), which name that project."
+                    f" 'papaia-ctl addon forget {name}' removes them, or delete the folder when"
+                    " the name is not held; generated secrets go with it. In an environment of"
+                    " its own (`setup --env`) a later install then gets a project of its own."
                 )
             return (
-                f"{text} In the default environment an add-on has its name as project: uninstall"
-                " it there, or install it in an environment of its own (`setup --env`)."
+                f"{text} Otherwise: in the default environment an add-on has its name as project."
+                " Uninstall it there, or install it in an environment of its own (`setup --env`)."
             )
         other = deployment.scoped_project(config_dir, name)
         return (
-            f"{text} Give the add-on a project of its own in this installation: set"
+            f"{text} Otherwise give the add-on a project of its own in this installation: set"
             f" 'project: {other}' in its entry of {config_dir / 'deployment.yaml'}. It then"
             f" starts with empty volumes; the volumes of '{project}' stay as they are."
         )
@@ -233,6 +239,6 @@ def restore_refusal(
                     f"the volumes the restore point holds of add-on '{name}'"
                     f" ({', '.join(sorted(a.source for a in held))}) belong to another"
                     f" installation on this host: {', '.join(sorted(names))} started from the"
-                    f" configuration {config}. Nothing was changed."
+                    f" configuration {config}. Nothing was changed. {_LEFT_BEHIND}"
                 )
     return None

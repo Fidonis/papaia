@@ -171,6 +171,9 @@ def test_containers_of_another_configuration_are_refused(setup, tmp_path):
     assert problem is not None
     assert "wiki-app-1" in problem and str(other) in problem and "wiki-db-1" not in problem
     assert f"'project: papaia-b-{NAME}'" in problem
+    # Containers an installation left behind are removed; that comes before the other project,
+    # which would start the add-on without its data.
+    assert problem.index("'docker rm'") < problem.index("'project:")
     # Stopped ones too: `up` would replace them.
     assert "--all" in run.calls[0]
 
@@ -370,10 +373,12 @@ def test_a_refused_install_names_a_way_out(setup, tmp_path):
     other = tmp_path / "other-config"
     other.mkdir()
     run = _docker([_row("wiki-app-1", other)])
-    assert "setup --env" in addon_owner.refusal(config_dir, NAME, NAME, install=True, run=run)
+    problem = addon_owner.refusal(config_dir, NAME, NAME, install=True, run=run)
+    assert problem.index("'docker rm'") < problem.index("setup --env")
     deployment.record_project(config_dir, NAME, NAME)
     problem = addon_owner.refusal(config_dir, NAME, NAME, install=True, run=run)
-    assert f"addon forget {NAME}" in problem
+    # `addon forget` drops the generated secrets: not the first thing to try.
+    assert problem.index("'docker rm'") < problem.index(f"addon forget {NAME}")
 
 
 # ── uninstall and install again ──────────────────────────────────────────────
@@ -480,6 +485,7 @@ def test_a_point_is_refused_while_another_installation_has_the_volumes(setup, ad
     stopped = _row("wiki-app-1", other)
     problem = _refused(dirs, [_volume(NAME)], containers=[stopped])
     assert problem is not None and "wiki-app-1" in problem and str(other) in problem
+    assert "'docker rm'" in problem
     # A container of any project on the volume itself, started by another installation.
     guest = _row("guest-app-1", other, project="guest")
     assert "guest-app-1" in _refused(dirs, [_volume(NAME)], containers=[guest])
