@@ -43,3 +43,13 @@ entries:
       journal, and `papaia-ctl start` applies it again after a restore. An erasure run before this
       release is in no journal: after restoring a restore point from before it, erase that person
       again.
+  - id: core.service-grants
+    kind: info
+    title: An operator can let a service account reach an audience another module serves
+    explanation: >
+      `papaia-ctl service-grant approve|revoke|list` confirms that a registered service
+      account reaches an audience whose entry lists `service` in `identity`, with effects
+      the entry declares. The service account of an installed add-on may ask for such an
+      audience in its manifest; `addon install`, `upgrade` and `rollback` show the request
+      with the names and record it when they are confirmed, where they refused every
+      foreign audience before. Nothing changes without a grant.

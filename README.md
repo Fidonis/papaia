@@ -2160,6 +2160,35 @@ provider's admin credentials (`$PAPAIA_CONFIG_DIR/infra/keycloak/.env`) and can 
 `pairings.yaml` by hand, so it can grant an exchange right without a second person. Keep that account to the people
 who run the installation.
 
+### `service-grant`
+
+```bash
+tools/papaia-ctl service-grant list    [--json] [--config-dir=PATH]
+tools/papaia-ctl service-grant approve --account=NAME --audience=NAME [--effects=rwdx] [--accept-grant=SHA256] [--config-dir=PATH]
+tools/papaia-ctl service-grant revoke  --account=NAME --audience=NAME [--config-dir=PATH]
+```
+
+Lets a registered service account reach an audience another module serves for services
+(`identity` lists `service`), with stated effects ([ADR 0060](docs/adr/0060-let-the-operator-grant-a-service-account-an-audience-another-module-serves.md)):
+for example the service account of an installed add-on that uses the connection registry
+(`papaia-connect`), or a module's account that calls an installed add-on. `approve` shows
+the account, the audience, the module that serves it and the effects the server declares,
+with a hash. Nothing is recorded until you confirm that hash, on a terminal or with
+`--accept-grant=<hash>`; without either the command stops with exit code 4. A grant with `w`
+or `d` is confirmed like a write pairing: by a second host account, or, while
+`approvals.four_eyes` is `off`, by the one that asked. `revoke` revokes a grant (the row stays as
+`revoked`, and an add-on asking for it again does not bring it back; only `approve` does); the
+next realm sync (`start` runs it) takes the scope from the account's client and the account
+from the server's allow list, and writes the registry's override again. A token the account
+holds stays valid for up to 240 s; run as root, a command leaves the catalog to the next
+`start`, which makes everything effective now. The control plane (`papaia-manager-api`) is
+never granted. An add-on whose service
+account names a foreign audience in its manifest shows the request with its names at
+`addon install`, `upgrade` and `rollback`; confirming the names (`--accept-names`) records
+the grant. Every decision and refusal is a `papaia.audit/1` row. `security/service-grants.yaml`
+follows the rules of `pairings.yaml`, including the second host account's `sudo` run (see
+"The second person" under `pairing`). No file grants nothing.
+
 ### `paperless-gate`
 
 ```bash
