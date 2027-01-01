@@ -170,10 +170,14 @@ this: they ship with the release.)
 
 Of an add-on's compose file, `docker-compose.yml`, the services are read as the core reads
 the compose files of add-ons everywhere (the merge tags `!reset` and `!override` are read as
-their values), with the files its `include:` names, followed to the end. `addon install` and
-`addon upgrade` refuse an add-on that asks for certificates when they cannot be determined: a
-file that does not parse, an `include:` that is not a list, or that names a missing file, a
-remote one or a path with a variable.
+their values), with the files its `include:` names. Only regular files inside the add-on's
+folder are followed (symbolic links are resolved first, then the place of the file is checked),
+at most 64 files of 1 MiB each and 8 levels deep; a file met twice is read once. `addon install`
+and `addon upgrade` refuse an add-on that asks for certificates when the services cannot be
+determined: a file that does not parse, an `include:` that is not a list or names a missing
+file, a remote one, a path with a variable, a file outside the folder, a FIFO or a device, or a
+file that is too large or too deep. At `start` the certificates the add-on has then stay as they
+are, with a warning.
 
 `addon install` and `addon upgrade` apply the same rule, before anything is changed: the
 block is judged against the compose file of the version, the names taken, and the others'

@@ -1094,3 +1094,76 @@ def test_the_names_a_real_add_on_asks_for_are_still_accepted():
         block, "espocrm", "espocrm/papaia-app.yaml", addon=True, compose={"espocrm-mcp"}
     )
     assert found[0].dns == ("espocrm-mcp",)
+
+
+# ── only regular files inside the add-on's folder are followed ──────────────
+
+
+def _guard(seconds: int = 10):
+    """A read that would block on a FIFO fails the test instead of hanging it."""
+    import signal
+
+    def fail(*_):
+        raise AssertionError("reading the compose file blocked")
+
+    signal.signal(signal.SIGALRM, fail)
+    signal.alarm(seconds)
+
+
+def _cannot_be_determined(install, text: str, prepare=None) -> str:
+    folder = _compose(install, text)
+    if prepare:
+        prepare(folder)
+    assert pki.compose_services(folder) is None
+    why = _refusal(install, folder, "acme")
+    assert why and "cannot be determined" in why
+    return why
+
+
+def test_an_include_outside_the_folder_is_not_followed(install, tmp_path):
+    (tmp_path / "outside.yml").write_text("services:\n  api: {}\n")
+    _cannot_be_determined(install, "include:\n  - ../../outside.yml\nservices:\n  web: {}\n")
+    _cannot_be_determined(
+        install, f"include:\n  - {tmp_path / 'outside.yml'}\nservices:\n  web: {{}}\n"
+    )
+
+
+def test_a_symbolic_link_out_of_the_folder_is_not_followed(install, tmp_path):
+    (tmp_path / "outside.yml").write_text("services:\n  api: {}\n")
+    _cannot_be_determined(
+        install, "include:\n  - link.yml\nservices:\n  web: {}\n",
+        lambda folder: (folder / "link.yml").symlink_to(tmp_path / "outside.yml"),
+    )
+
+
+def test_a_fifo_or_a_device_as_include_does_not_block(install):
+    import os
+
+    _guard()
+    try:
+        _cannot_be_determined(
+            install, "include:\n  - pipe.yml\nservices:\n  web: {}\n",
+            lambda folder: os.mkfifo(folder / "pipe.yml"),
+        )
+        _cannot_be_determined(install, "include:\n  - /dev/zero\nservices:\n  web: {}\n")
+    finally:
+        import signal
+
+        signal.alarm(0)
+
+
+def test_a_compose_file_that_is_too_large_is_not_read(install):
+    big = "services:\n  api: {}\n" + "# " + "x" * (pki._COMPOSE_BYTES + 1) + "\n"
+    _cannot_be_determined(install, "include:\n  - big.yml\nservices:\n  web: {}\n",
+                          lambda folder: (folder / "big.yml").write_text(big))
+
+
+def test_a_cycle_and_a_chain_that_is_too_deep_end(install):
+    folder = _compose(install, "include:\n  - a.yml\nservices:\n  api: {}\n", {
+        "a.yml": "include:\n  - docker-compose.yml\nservices:\n  b: {}\n",
+    })
+    assert pki.compose_services(folder) == {"api", "b"}
+    chain = {f"c{i}.yml": f"include:\n  - c{i + 1}.yml\nservices:\n  s{i}: {{}}\n"
+             for i in range(pki._INCLUDE_DEPTH + 3)}
+    folder = _compose(install, "include:\n  - c0.yml\nservices:\n  api: {}\n", chain)
+    assert pki.compose_services(folder) is None
