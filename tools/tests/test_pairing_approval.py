@@ -1258,3 +1258,61 @@ def test_a_write_pairing_another_account_requested_is_not_approved_by_the_list(t
     assert result.alone == [] and result.confirmed == []
     (pairing,), _ = rs.counted_pairings(config, REGISTER)
     assert not pairing.confirmed and pairing.requested_by == "host:bert"
+
+
+# ─────────────────────────────────────────────────────────────────────────
+# what `upgrade` still asks about, and `doctor` still warns about
+# ─────────────────────────────────────────────────────────────────────────
+
+
+def _undecided(config: Path, person: str = "host:ops") -> list[tuple[str, str, str]]:
+    entries = pa.bom_pairings(_bom_with(BOM_PAIRINGS), REGISTER)
+    return [(p.client, p.audience, state)
+            for p, state in pa.undecided(config, REGISTER, entries, person=person)]
+
+
+def test_undecided_pairings_are_those_not_recorded_yet(tmp_path):
+    config = _config(tmp_path)
+    assert [state for _, _, state in _undecided(config)] == ["not recorded"] * 3
+    entries = pa.bom_pairings(_bom_with(BOM_PAIRINGS), REGISTER)
+    pa.confirm_installation(config, REGISTER, entries, pa.list_digest(entries), person="host:ops")
+    # With four eyes on the write pairing waits for a second person: confirming the
+    # list again would not change it.
+    assert _undecided(config) == []
+
+
+def test_without_four_eyes_the_own_waiting_write_pairing_is_still_undecided(tmp_path):
+    config = _config(tmp_path)
+    entries = pa.bom_pairings(_bom_with(BOM_PAIRINGS), REGISTER)
+    pa.confirm_installation(config, REGISTER, entries, pa.list_digest(entries), person="host:ops")
+    (config / "overlay" / "platform" / "approvals.yaml").write_text(
+        'four_eyes: "off"\n', encoding="utf-8")
+    assert _undecided(config) == [("flow-engine", "mcp-paperless", "waiting for approval")]
+    assert _undecided(config, person="host:other") == []
+
+
+def test_a_target_is_read_against_its_own_naming_register(tmp_path):
+    snapshot = json.loads(rs.REGISTER_PATH.read_text(encoding="utf-8"))
+    entry = dict(next(e for e in snapshot["entries"]
+                      if e["name"] == "flow-engine" and e["kind"] == "client"))
+    entry["name"] = "report-engine"
+    snapshot["entries"].append(entry)
+    tree = tmp_path / "target"
+    (tree / "tools" / "lib").mkdir(parents=True)
+    (tree / "tools" / "lib" / rs.REGISTER_PATH.name).write_text(
+        json.dumps(snapshot), encoding="utf-8")
+    config = _config(tmp_path)
+    new = _bom_with([{**WRITE_FLOW, "client": "report-engine"}])
+    with pytest.raises(pa.PairingError):
+        pa.bom_pairings(new, pa._register_of(REPO, config))
+    assert [p.client for p in pa.bom_pairings(new, pa._register_of(tree, config))] == [
+        "report-engine"
+    ]
+
+
+def test_the_pairings_that_are_not_recorded_are_named_for_doctor(tmp_path, monkeypatch):
+    config = _config(tmp_path)
+    assert pa.unrecorded(config, tmp_path) is None  # no bill of materials
+    monkeypatch.setattr(pa, "_trusted_bom", lambda root, anchor=None: _bom_with(BOM_PAIRINGS))
+    suite_name, missing = pa.unrecorded(config, REPO)
+    assert suite_name == "1.10.0" and len(missing) == 3

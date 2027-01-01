@@ -85,7 +85,7 @@ registry, and what an upgrade and a backup do with them: [Mein Bereich](#mein-be
 |---|---|---|
 | LibreChat | Native OIDC | `openid-client`, PKCE enforced; login requires `librechat-user`, `librechat-admin` grants LibreChat's ADMIN role |
 | LiteLLM (UI) | Generic OIDC | API key for programmatic access; `litellm-admin` grants Admin UI access |
-| agentgateway (UI) | OIDC | Read-only; only holders of the `agentgateway-admin` realm role. API keys for `/v1` |
+| agentgateway (UI) | OIDC | Read-only; only holders of the `agentgateway-admin` realm role. API keys for `/v1`. Models are changed in papaia-manager with the role `agentgateway-editor`, which `papaia-admin` does not include |
 | LocalAI | Native OIDC | Only users holding the `localai-access` realm role can sign in |
 | papaia-manager | Native OIDC | `MANAGER_ADMIN_ROLE` grants full access, `MANAGER_USER_ROLE` the dashboard only, `MANAGER_IDENTITY_ADMIN_ROLE` the Users page |
 | qdrant-mcp, qdrant-ingest (MCP) | OIDC bearer token | Validate the user token LibreChat forwards; audiences `mcp-qdrant` and `mcp-qdrant-ingest`; qdrant-ingest also requires the `qdrant-ingest-operator` realm role |
@@ -982,8 +982,10 @@ holds a copy; for the others the module's generated values stay as they are.
 tools/papaia-ctl upgrade [--version=X.Y.Z] [--dry-run [--json]] [--force] [-y] \
   [--insecure-images] [--external-proxy-checked] [--exclude-volume=NAME[,NAME]] \
   [--identity=FILE|-] [--no-rollback-key] [--stage=NAME[,NAME]] \
-  [--addon-path=NAME=DIR ...] [--answers=FILE] [--accept-unlisted-images=ADDON ...] [--config-dir=PATH]
-tools/papaia-ctl upgrade --resume [--identity=FILE|-] [--stage=NAME[,NAME]] [-y]
+  [--addon-path=NAME=DIR ...] [--answers=FILE] [--accept-unlisted-images=ADDON ...] \
+  [--approve-pairings=SHA256] [--config-dir=PATH]
+tools/papaia-ctl upgrade --resume [--identity=FILE|-] [--stage=NAME[,NAME]] [-y] \
+  [--accept-unlisted-images=ADDON ...] [--approve-pairings=SHA256]
 tools/papaia-ctl upgrade --verify-changes
 tools/papaia-ctl upgrade --release-lock [-y]
 tools/papaia-ctl upgrade --finalize [-y]
@@ -1003,7 +1005,12 @@ The run, in order:
    running `papaia-ctl` (root on an operator's clone, or the management panel) is still
    used when it and its `.git` belong to root or to the owner of `tools/`; when git
    cannot use a `.git` all the same, the refusal names git's own reason.
-2. Fetches the release tags and resolves the target version.
+2. Fetches the release tags and resolves the target version. The fetch never asks a
+   question: `git` prompts for nothing, and SSH runs in batch mode unless you set a command of
+   your own (`GIT_SSH_COMMAND`, `GIT_SSH` or `core.sshCommand`), which finds no terminal to
+   ask at either. It ends after 60 seconds. When it fails, a warning names what `git` said
+   and the upgrade goes on with the tags the checkout has; with `--version` and a tag that is
+   already there, that warning is all it takes.
 3. Checks all active add-ons against the target release — the same evaluation as
    `addon check --target-core=PATH`, run against a temporary worktree of the target
    tag. An incompatible add-on aborts the upgrade before anything is touched, and so
@@ -1152,17 +1159,25 @@ tools/papaia-ctl upgrade --version=1.16.1 --accept-unlisted-images=papaia-data -
 ```
 
 - The option names one active add-on, never the core, and is repeated for another one;
-  it does not go with `--insecure-images`, `--resume`, `--release-lock` or `--finalize`.
+  it does not go with `--insecure-images`, `--release-lock` or `--finalize`.
 - It accepts exactly the digests the add-on runs now whose repositories the target's bill
-  of materials does not list at all. An image of a repository the target lists (another
-  tag or digest, no valid signature) is refused as before, and the unlisted images of an
-  add-on the option does not name still stop the upgrade; the refusal names the add-ons
+  of materials does not list at all and, for an add-on the run moves with `--addon-path`,
+  those of the new version as well, so that `addon rollback` still passes the image check.
+  Stage 0 checks the images of such a new version with or without the option: one that
+  would be refused stops the upgrade before anything is changed, instead of in the stage of
+  the add-on. An image of a repository the target lists (another tag or digest, no valid
+  signature) is refused as before, and the unlisted images of an add-on the option does not
+  name still stop the upgrade; the refusal names the add-ons
   the option could accept. An add-on that joins the suite with the target is such a case:
   see [docs/deployment.md](docs/deployment.md#studio-flow-and-the-assistant-on-the-way-to-1160)
   for Studio, Flow and the assistant on the way to 1.16.0.
 - Stage 0 shows what is accepted as `addon install` does: origin, digests, the declared
-  operations with their effect and the networks the add-on asks for. `--dry-run` shows
-  the same and accepts nothing.
+  operations with their effect and the networks the add-on asks for, of an add-on the run
+  moves as its new version declares them. `--dry-run` shows the same and accepts nothing.
+- A run started by an earlier release checked only what ran then. When the stage of an add-on
+  refuses the new images, the message names the way on: `upgrade --resume
+  --accept-unlisted-images=ADDON` hands the option to that stage's `addon upgrade`, and
+  `addon rollback` keeps the version to go back to.
 - The acceptance is written to `$PAPAIA_CONFIG_DIR/trust/accepted-images.json`, in addition
   to what the add-on was accepted with before, with one `papaia.audit/1` row per add-on
   (`addon_images_accepted`, `"command": "upgrade"`, the target version and the run's
@@ -1178,6 +1193,20 @@ tools/papaia-ctl upgrade --version=1.16.1 --accept-unlisted-images=papaia-data -
 - The option is never stored: the next upgrade asks again for what its target does not
   list. Stage 0 runs in the installed release, so the option works for upgrades started
   from a release that has it (1.13.0 or newer).
+
+**New pairings (stage 0).** When the signed bill of materials of the target lists
+exchange-right pairings nobody decided on yet, `upgrade` shows them after its question
+whether to proceed, each with client, audience, effects and whether it reads or writes,
+and the sha256 of the whole list, and asks once (default: no). A yes is written after the
+checkout moved and before the stack starts, so no further `start` is needed.
+`--approve-pairings=<sha256>` does the same without a terminal, also with `upgrade
+--resume`; a sha256 of another list is refused before anything changes. `--dry-run` shows
+the pairings and the sha256 and changes nothing. `-y` never confirms: the upgrade goes on,
+and its closing report gives the number of open pairings and the `pairing confirm` command.
+`approvals.four_eyes` applies as in `setup`, and each decision is an audit row. Stage 0
+runs the installed release's code, so an upgrade started from a release without this asks
+nothing and ends with the closing report. `doctor pairings` warns for as long as a pairing
+of the installed suite is not recorded.
 
 **Rollback key (stage 0).** Stage 0 makes a one-off age key pair for the upgrade. Restore
 point R0 is encrypted to the backup recipients **and** to this key, so `papaia-ctl rollback`
@@ -2821,6 +2850,7 @@ raw values behind its summary in `details`.
 | `paperless_gate` | While an active add-on serves `mcp-paperless`: the name list of the Paperless gate `security/paperless-gate/users.json` exists and is in the gate's format; with an external identity provider it also matches the names in `security/paperless-gate-users.yaml` (see *The Paperless gate's name list with an external identity provider*). With the bundled Keycloak, whether it matches the realm is part of `realm`. | `fail` for a missing list (the gate does not start), one that cannot be read and, with an external provider, a stale one (`papaia-ctl realm sync` rewrites it); `warn` for an empty list and for names not yet kept in the operator file; `skip` without such an add-on and inside a container |
 | `people_members` | Modules that list their persons at `papaia-people` (a declared service account with the audience `papaia-people`, [docs/people.md](docs/people.md#module-members)). | `warn` while the profile `people` is off or a module waits for `addon members allow`; `skip` without such a module |
 | `realm` | The realm matches the declarations: `papaia-ctl realm sync --check`, without a write. A removed scope assignment of a client shows up here. | `fail` for every deviation (`papaia-ctl realm sync` corrects it) or a refused declaration; `warn` when the comparison could not run; `skip` with external OIDC, before the sync account exists, inside a container and while Keycloak is not healthy |
+| `pairings` | Every exchange-right pairing of the installed suite's bill of materials is recorded (see *Pairings* under [`setup`](#setup)): the realm sync assigns nothing for one nobody confirmed, and the checklist for an external OIDC provider does not name its token exchange. A pairing that waits for a second person counts as recorded. | `warn` for pairings that are not recorded and for a bill of materials that cannot be read; `skip` in a checkout without a bill of materials |
 | `person_export` | Archives of information requests without an account in `state/person-export/` (see [docs/person-requests.md](docs/person-requests.md)). | `warn` while an archive waits for its hand-over; `fail` for one older than 14 days or a folder others can open; `pass` without any |
 | `erasure_journal` | Only while the `lifecycle` profile is on: every file of `$PAPAIA_BACKUP_DIR/erasure-journal` and the bind mounts of every container of the core and the add-ons (see *Each module reaches its own journal alone* under [`restore`](#restore)). | `fail` for a missing folder (target not mounted), a container other than `papaia-lifecycle` that can write the folder, the backup target, `epoch` or a journal not its own (a shared read-write mount), a journal or `epoch` that is a link, has a second name, belongs to another account or can be written by others, and a journal holding a line of another module; `warn` for an add-on that can read journals not its own and when Docker does not answer; `skip` while the profile is off |
 | `halt` | The platform's emergency halt (`state/halt.json`, see `papaia-ctl halt`). | `fail` while the halt is set (every write, send and delete is stopped) and for a halt file that cannot be used, which every service treats as set; `skip` before the first start |

@@ -46,7 +46,8 @@ is there. The manager removes it itself.
 
 **What agentgateway does not have.** It reads nothing from LiteLLM's database: models added
 in LiteLLM's Admin UI, the keys, teams, users and budgets made there and the usage history.
-It has no budgets and no interface that changes a model; models come from files. It serves
+It has no budgets and no interface of its own that changes a model; models come from files,
+which [papaia-manager changes too](#who-may-change-models). It serves
 chat, embeddings, reranking and the speech routes only, so no image generation. Run
 `papaia-ctl model-gateway migrate-report` ([below](#without-litellm)) before the switch.
 
@@ -178,7 +179,7 @@ The consumers of the core get keys of their own on agentgateway. Add-ons keep wo
 | Alias | Purpose | Maps onto |
 |---|---|---|
 | `papaia-chat` | conversation, tool calls | `PAPAIA_DEFAULT_MODEL` |
-| `papaia-structured` | structured output (`json_schema`) | `PAPAIA_DEFAULT_MODEL` |
+| `papaia-structured` | structured output (`json_schema`) | `PAPAIA_DEFAULT_STRUCTURED_MODEL`, without it `PAPAIA_DEFAULT_MODEL` |
 | `papaia-embed` | embeddings (RAG profile only) | `PAPAIA_DEFAULT_EMBED_MODEL` |
 
 Every render of `ai/litellm/config.yaml` adds one entry per alias to LiteLLM's model
@@ -1009,6 +1010,9 @@ models:
     class: confidential                      # the highest data class of the route
     context: 32768
     features: [tools]
+    price:                                   # per one million tokens, see "Prices"
+      input: 0.15
+      output: 0.60
 ```
 
 These are all the fields; another one stops the render, and so does a key named twice in one
@@ -1051,6 +1055,78 @@ highest class unless it names a lower one in `x-papaia-data-class`. It cannot ca
 and transcription routes, and it has no budget. A tool inside the installation reaches port
 4000 on `papaia-net`; one outside uses [the public address](#the-public-address), while
 agentgateway serves the consumers. LiteLLM does not know these keys.
+
+### Prices
+
+`price` says what a model costs: `input` and `output`, each per **one million tokens**, both
+optional. A price is a number of 0 or more with at most six decimal places; a negative value,
+a text or another field below `price` stops the render, which names the entry and the field.
+A side left out is charged as 0, so an embedding model needs `input` alone. A model without
+`price` has no price, which is not the same as a price of 0.
+
+The render hands the prices to the gateway that serves: LiteLLM counts them per single token
+(`input_cost_per_token`, `output_cost_per_token`), agentgateway in its cost catalog
+(`config.modelCatalog`), and it records the cost of each request in the `cost` column of its
+[request log](#usage-and-personal-data), still without contents. Costs set in the overlay of
+LiteLLM's configuration (`litellm_params` or `model_info`) are carried to agentgateway the
+same way. A changed price applies after `papaia-ctl start`; recorded costs stay as they are.
+A model under an alias costs what the model costs.
+
+The price of the file is what a request costs, also where the provider names a total of its
+own in the answer (OpenRouter, an upstream LiteLLM proxy): while a model has a price, the
+render sets LiteLLM's `litellm_settings.custom_pricing_overrides_provider_returned_cost`; the
+overlay can set it to `false` to take the provider's total instead. agentgateway counts from
+its catalog only.
+
+Neither gateway converts currencies: the amounts are in the currency of the installation,
+USD unless the operator sets another one with `papaia-ctl settings set models.currency EUR`
+(a label; `settings unset models.currency` brings USD back). papaia-manager reads the prices
+of the served models from agentgateway with its read key
+([management](#management-and-metrics)), from LiteLLM with `/model/info`.
+
+### Change the models in the browser
+
+papaia-manager changes the same files with the core's commands, which check a change with the
+rules of the render before anything is written (`python3 -m lib.cli`, the way the manager
+calls the core):
+
+| Command | What it does |
+|---|---|
+| `model-config-show` | the models served, their origin, class and price, the default models, the declared servers, the currency and a waiting change with the entries it proposes (never a key), as JSON |
+| `model-config-check --request=FILE` | checks a change against a private copy of the files and writes nothing |
+| `model-config-apply --request=FILE --requested-by=PERSON` | the same checks, then writes |
+| `model-config-approve --id=ID --approved-by=PERSON` | a second person applies a waiting change |
+| `model-config-reject --id=ID --rejected-by=PERSON` | drops a waiting change |
+| `model-config-revert --id=ID --requested-by=PERSON` | brings back what the last applied change replaced |
+
+The request is a JSON file (`papaia.model-change/1`) with the `revision` of `show` and, as
+needed, `set` (whole entries of models.yaml), `remove`, `defaults` (`chat`, `structured`,
+`embedding`, `rerank`), `trust` (servers to declare in `PAPAIA_MODEL_TRUSTED_ENDPOINTS`) and
+`provider_key_for`, the entry that takes the key in the variable
+`PAPAIA_MODEL_PROVIDER_KEY`. The command stores that key in `ai/litellm/.env` under a variable
+it picks (`INFERENCE_HOST_<NAME>` outside, `MODEL_KEY_<NAME>` inside the installation) and
+never shows it. A stored key is used only for the scheme, host and port it serves already;
+another address needs the key again. A refused change (exit 3) writes nothing and names
+entry, field and a fixed code; so is a change that would name a data class the route cannot
+take (plain http, a hosted test model).
+
+**A change cannot point the gateway at the installation's services or networks**
+(`inside_installation`). A server it names, with `url` or `trust`, is one of the model servers
+of the stack or one outside the installation. Refused are a loopback, link-local, metadata,
+unspecified or multicast address, a name without a domain or under `.localhost` or
+`.docker.internal` (the native LocalAI's address excepted), a number written as a name, and an
+address in `PAPAIA_SUBNET_POOL` or in a Docker network of the installation. A server of the
+LAN stays possible: it is declared with `trust`, which opens exactly its address and port at
+the egress proxy. The host's own address in the LAN is such an address too, so a port published
+there can be declared; list the host under
+[protected hosts](egress.md#protected-hosts-operators) to keep the gateway away from it. An
+entry written into the file by hand stays editable while a change leaves its address be.
+
+While `approvals.four_eyes` is on, `apply` records the change and another person approves
+it. Entries in `models.yaml` that a change leaves alone keep their text, comments included;
+`check` names the entries whose comments are dropped. Every change writes one audit row per
+object with the person given. After `apply` and `revert` the change takes effect with the
+next start of the gateway (`papaia-ctl start`, the manager's job for its settings).
 
 ## agentgateway
 
@@ -1198,10 +1274,19 @@ where the first one cannot be evaluated.
 
 ### Management and metrics
 
-Port 15001 answers three requests with the manager's read key
+Port 15001 answers these requests with the manager's read key
 (`$PAPAIA_CONFIG_DIR/ai/agentgateway/secrets/manager-read-key`, sent as
-`Authorization: Bearer`): `GET /api/runtime`, `GET /api/config/resources/llm.model` and
-`POST /api/logs/analytics/summary`. Port 15022 answers `GET /metrics` with a key of its own,
+`Authorization: Bearer`): `GET /api/runtime`, `GET /api/config/resources/llm.model`,
+`POST /api/logs/analytics/summary` and, while a model has a [price](#prices),
+`GET /papaia/prices`:
+
+```json
+{"format": "papaia.model-prices/1", "currency": "USD",
+ "models": {"team-chat": {"input": "0.15", "output": "0.6"}}}
+```
+
+It lists every served name with a price, aliases included, per one million tokens; a name it
+does not list has no price. Port 15022 answers `GET /metrics` with a key of its own,
 which `model-gateway-prometheus` uses. There is no usage page of papAIa for agentgateway; the
 analytics request reads the request log below.
 
@@ -1217,6 +1302,23 @@ takes model calls with a key ([the public address](#the-public-address)).
 | Address | `AGENTGATEWAY_PUBLIC_URL`, derived by `papaia-ctl setup`: `https://agentgateway.<domain>` behind the edge or an external proxy, `PAPAIA_HOST` with `AGENTGATEWAY_EXT_PORT` (8201) with direct port access |
 | Sign-in | the realm of the bundled Keycloak, client `agentgateway` |
 | Who gets in | holders of the realm role `agentgateway-admin`, which is part of `papaia-admin`. Anyone else who signs in is refused |
+
+#### Who may change models
+
+Models are not changed here: the notice of the UI says so and names the place and the role
+([ADR 0056](adr/0056-change-models-in-papaia-manager-and-keep-agentgateways-ui-read-only.md)).
+
+| Realm role | What it allows | In `papaia-admin` |
+|---|---|---|
+| `agentgateway-admin` | read this UI: configuration, request log, analytics | yes |
+| `agentgateway-editor` | change the models, provider keys, prices and default models on the page of papaia-manager | **no**: it is given to a person on purpose |
+
+Give the role in Keycloak (realm `papaia`, the user, "Role mapping"); it applies with the next
+sign-in. An administrator of the realm can give it to their own account: it separates the
+task, it does not bar `papaia-admin` from it. `papaia-ctl start` adds the role to the realm of
+an installation from before. What a holder can and cannot change is in the ADR; every change
+needs the second person while `approvals.four_eyes` is on and is in the audit log. Without
+papaia-manager, models are changed in [`models.yaml`](#models-and-keys-of-your-own).
 
 The UI is configured only while all of it can work: the bundled Keycloak, an address, the
 client's secret and the signing keys of the realm. `start` fetches the keys once Keycloak
@@ -1236,8 +1338,9 @@ The analytics and the request log name a person by the pseudonym below, and hold
 agentgateway keeps one row per model request in its own PostgreSQL (`agentgateway-db`,
 volume `agentgateway-postgresql`). A row holds metadata only: the time, duration and HTTP
 status, the module of the key and the key's id, the route, the model asked for and the one
-that answered (as the provider names it), token counts, the internal address of the caller,
-and, for a request that failed, the reason code of the gateway (`InvalidRequest`, ...). It
+that answered (as the provider names it), token counts and, for a model with a
+[price](#prices), their cost, the internal address of the caller, and, for a request that
+failed, the reason code of the gateway (`InvalidRequest`, ...). It
 holds no prompt, no answer, no tool arguments, no error message, no URL and no
 `User-Agent`, and of the request method only a method of HTTP. A trigger in the
 database (`src/ai/agentgateway/db/scrub.sql`) rewrites every row before it is stored, so

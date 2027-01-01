@@ -147,6 +147,21 @@ _MEMORY_OFF = (
 )
 
 
+# `start` configures the journal of the search server (lib/core_journal.py). Without that, a
+# restore still leaves it due and `start` holds the search server; a distributed installation
+# keeps no such journal.
+_KNOWLEDGE_NOT_APPLIED = (
+    "core:rag: this installation does not apply the erasure journal of the search server "
+    "now (see 'papaia-ctl doctor'). A restore of a restore point taken before this erasure "
+    "leaves it due, and 'start' keeps the search server stopped while it cannot apply it"
+)
+_KNOWLEDGE_NOT_KEPT = (
+    "core:rag: a distributed installation keeps no erasure journal of the search server, so "
+    "restoring a restore point taken before this erasure brings the person's own documents "
+    "back. After such a restore, erase this person again"
+)
+
+
 def _not_journaled(profile: str) -> str:
     called = CORE_ACTIONS[profile][2]
     return (
@@ -276,13 +291,6 @@ _CORE_REASONS = {
         "named, not deleted, and the grant ends with the account",
     ),
 }
-# The erasure journal has no source for the search server yet (papaia-lifecycle knows
-# identity, core-chat and model-gateway): a restore of Qdrant brings the collection back.
-_KNOWLEDGE_NOT_JOURNALED = (
-    "the person's own documents in the search server are erased without an entry in the "
-    "erasure journal: a restore of a backup of Qdrant from before this erasure brings them "
-    "back, and the erasure must then be run again (Fidonis/papaia#866)"
-)
 _USAGE_OFF = (
     "the profile agentgateway is off and its request log may still hold rows of the person "
     "under a pseudonym"
@@ -522,6 +530,21 @@ def _module(name: str, path: Path, manifest: dict, personal: list[dict]) -> Modu
     )
 
 
+# Categories of the workplace's receipt that a release of it names first. An older pin does
+# not name them, and a receipt names exactly the categories expected of it.
+_WORKPLACE_NAMES_SINCE = {"projects": (0, 7, 0)}
+
+
+def _named_by_the_pin(repo_root: Path, profile: str, categories: list[str]) -> list[str]:
+    """The categories of `profile` that the receipt of the pinned image names."""
+    workplace = core_journal.WORKPLACE
+    if profile != workplace.profile:
+        return categories
+    return [c for c in categories
+            if c not in _WORKPLACE_NAMES_SINCE
+            or core_journal.pinned_at_least(repo_root, workplace, _WORKPLACE_NAMES_SINCE[c])]
+
+
 def _profile_module(config_dir: Path, repo_root: Path, profile: str,
                     lifecycle: bool) -> Module:
     """A core service of CORE_ACTIONS as a module. Read from the profile's exposes.yaml
@@ -543,8 +566,9 @@ def _profile_module(config_dir: Path, repo_root: Path, profile: str,
     }
     journaled = core_journal.journals(config_dir, name) or (
         lifecycle and profile in erasure_journal.CORE_MODULES)
-    return replace(_module(name, repo_root, manifest, personal), core=profile,
-                   journaled=journaled)
+    module = _module(name, repo_root, manifest, personal)
+    return replace(module, core=profile, journaled=journaled,
+                   categories=_named_by_the_pin(repo_root, profile, module.categories))
 
 
 def collect(config_dir: Path, repo_root: Path) -> tuple[list[Module], list[tuple]]:
@@ -1219,8 +1243,10 @@ def begin(config_dir: Path, repo_root: Path, work: Path | str, *, request: str,
     notes, complete = _withheld_addons(modules, core, EXPORT if operation == "export" else ERASE)
     if operation == "erase":
         notes += [_not_journaled(profile) for profile in unjournaled]
-    if operation == "erase" and pc.KNOWLEDGE in paths:
-        notes.append(_KNOWLEDGE_NOT_JOURNALED)
+    if (operation == "erase" and pc.KNOWLEDGE in paths
+            and not core_journal.journals(config_dir, pc.KNOWLEDGE)):
+        notes.append(_KNOWLEDGE_NOT_KEPT if topology.is_distributed(config_dir)
+                     else _KNOWLEDGE_NOT_APPLIED)
     if operation == "erase" and any(row[1] == "keycloak" and row[4] is None for row in core):
         notes.append(_NOT_DISABLED)
     # What LiteLLM still has to erase cannot be erased while it is off: the run erases the
@@ -1394,9 +1420,9 @@ def _forget_ids(config_dir: Path, state: dict, checked: dict[str, dict]) -> None
 
 def _core_journal(config_dir: Path, repo_root: Path, service: str, sub: str,
                   request: str) -> tuple[str, int]:
-    """The entry `erase_subject` of the core journal `core-chat` or `model-gateway`
-    (written by the host, as lib/model_gateway.py writes `key_revoke`): (`at_target` or
-    `pending`, seq). Raises PersonError when no journal can take it."""
+    """The entry `erase_subject` of the core journal `core-chat`, `model-gateway` or
+    `knowledge-base` (written by the host, as lib/model_gateway.py writes `key_revoke`):
+    (`at_target` or `pending`, seq). Raises PersonError when no journal can take it."""
     key, folder = _journal_setup(config_dir, repo_root)
     lifecycle = _lifecycle(repo_root)
     local = config_dir / _CORE_JOURNAL_LOCAL
@@ -1490,9 +1516,7 @@ def _core_step(config_dir: Path, repo_root: Path, work: Path, state: dict, servi
                 })
             return
         journal = seq = None
-        if error is None and service == pc.KNOWLEDGE:
-            journal = "off"
-        elif error is None:
+        if error is None:
             try:
                 journal, seq = _core_journal(config_dir, repo_root, service, sub,
                                              state["request"])

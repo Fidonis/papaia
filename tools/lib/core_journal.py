@@ -1,5 +1,5 @@
-"""The erasure journal of a core module that keeps personal data: the workplace (profile
-`work`, Fidonis/papaia#521).
+"""The erasure journals of the core modules that keep personal data: the workplace (profile
+`work`, Fidonis/papaia#521) and the search server (profile `rag`, Fidonis/papaia#1090).
 
 An add-on's journal (lib/erasure_journal.py) is one file at the backup target that the
 add-on alone writes. The workplace has the same, `erasure-journal/papaia-work.jsonl`,
@@ -25,6 +25,13 @@ Keeping it takes a generated override of the core (OVERRIDE):
 in `module-actions.pending` (lib/module_actions.py) under the module's name. `start` runs
 them against the database before the module comes up, and does not create the module's
 services while a step is due or its journal cannot be used (`plan`).
+
+The search server's journal `knowledge-base` differs (`host_applied`): no service of the
+module writes or applies it. `papaia-ctl person erase` writes it, and `start` applies it
+through a one-off container of the search server (lib/knowledge_journal.py), so it takes no
+setting of the service, no one-shot service and no volume of its own. In place of those the
+override names it under HOST_JOURNALS. A restore leaves `erasure-replay` alone due, and the
+search server is held only while that step is due.
 """
 
 from __future__ import annotations
@@ -54,6 +61,13 @@ class CoreModule:
     data_volume: str  # the volume of the database, as the compose file names it
     env_prefix: str  # of the service's settings: `<prefix>_ERASURE_KEY_FILE` and so on
     since: tuple[int, int, int]  # first image version whose commands fit this core
+    # Written and applied by `papaia-ctl`, not by a service of the module.
+    host_applied: bool = False
+
+    @property
+    def product(self) -> str:
+        """What the pinned version is one of, in words for the operator."""
+        return self.backend if self.host_applied else self.name
 
     @property
     def volume(self) -> str:
@@ -80,7 +94,26 @@ WORKPLACE = CoreModule(
     env_prefix="WORK",
     since=(0, 6, 0),
 )
-MODULES: tuple[CoreModule, ...] = (WORKPLACE,)
+# The search server of the profile rag: the personal documents its persons keep there
+# (qdrant-mcp-rbac 0.7.0 and newer), in the database `qdrant`.
+KNOWLEDGE = CoreModule(
+    name="knowledge-base",
+    title="search server",
+    profile="rag",
+    compose="src/ai/rag/docker-compose.yml",
+    backend="qdrant-mcp",
+    frontend="qdrant-mcp-tls",
+    database="qdrant",
+    data_volume="qdrant-storage",
+    env_prefix="",
+    since=(0, 7, 0),
+    host_applied=True,
+)
+MODULES: tuple[CoreModule, ...] = (WORKPLACE, KNOWLEDGE)
+# In the override: the journals `papaia-ctl` applies itself that the render keeps. A
+# release without them rewrites the file, so the render after it notices and marks their
+# replay due (`generate_override`). Compose ignores an `x-` key.
+HOST_JOURNALS = "x-papaia-host-journals"
 
 # Not named like the other overrides: an older release loads every
 # `docker-compose.*.override.yml`, and its workplace keeps no journal. This release loads it
@@ -150,6 +183,16 @@ def fits(image: str | None, core: CoreModule) -> bool:
         return semver.compare(_tag(image), ".".join(map(str, core.since))) >= 0
     except ValueError:
         return False
+
+
+def pinned_at_least(repo_root: Path, core: CoreModule, version: tuple[int, int, int]) -> bool:
+    """Whether the release pins the image of `core` at `version` or newer. A pre-release of
+    `version` counts: it has what that version has."""
+    try:
+        pinned = semver.parse_version(_tag(_image(repo_root, core.compose, core.backend)))
+    except ValueError:
+        return False
+    return pinned.triple >= version
 
 
 def pinned_version(repo_root: Path, core: CoreModule) -> str:
@@ -248,6 +291,8 @@ def problem(config_dir: Path, core: CoreModule) -> str | None:
     found = erasure_journal.file_problem(key, owner)
     if found is not None:
         return f"the installation key {key} {found}"
+    if core.host_applied:
+        return None  # no container mounts it or writes it
     if journals(config_dir, core.name) and not _mounts_journal(config_dir, core):
         return (
             f"the erasure journal {path} was not there when the configuration was last "
@@ -277,12 +322,16 @@ def _foreign_key(config_dir: Path, core: CoreModule, owner: int) -> str | None:
 # ── the override ─────────────────────────────────────────────────────────────
 
 
-def _override(config_dir: Path) -> dict:
+def _document(config_dir: Path) -> dict:
     try:
         document = yaml.safe_load((Path(config_dir) / OVERRIDE).read_text(encoding="utf-8"))
     except (OSError, yaml.YAMLError):
         return {}
-    services = document.get("services") if isinstance(document, dict) else None
+    return document if isinstance(document, dict) else {}
+
+
+def _override(config_dir: Path) -> dict:
+    services = _document(config_dir).get("services")
     return services if isinstance(services, dict) else {}
 
 
@@ -291,7 +340,7 @@ def one_shot_images(config_dir: Path) -> list[str]:
     them out with their profile, and `start` checks them like every image it runs."""
     services = _override(config_dir)
     return [services[m.init_service]["image"] for m in MODULES
-            if isinstance(services.get(m.init_service), dict)]
+            if not m.host_applied and isinstance(services.get(m.init_service), dict)]
 
 
 def service_user(config_dir: Path, service: str) -> int | None:
@@ -308,7 +357,12 @@ def service_user(config_dir: Path, service: str) -> int | None:
 def journals(config_dir: Path, name: str) -> bool:
     """Whether the module `name` runs with its erasure journal, by the last render."""
     core = module(name)
-    return core is not None and service_user(config_dir, core.backend) is not None
+    if core is None:
+        return False
+    if core.host_applied:
+        named = _document(config_dir).get(HOST_JOURNALS)
+        return isinstance(named, list) and name in named
+    return service_user(config_dir, core.backend) is not None
 
 
 def _mounts_journal(config_dir: Path, core: CoreModule) -> bool:
@@ -427,6 +481,7 @@ def generate_override(config_dir: Path, repo_root: Path) -> Path | None:
     init_image = _init_image(config_dir, repo_root)
     services: dict = {}
     volumes: dict = {}
+    on_host: list[str] = []
     for core in wanted:
         _journal_file(config_dir, folder, core, st.st_uid)
         bind_journal = os.path.lexists(folder / f"{core.name}.jsonl")
@@ -439,6 +494,9 @@ def generate_override(config_dir: Path, repo_root: Path) -> Path | None:
                 raise CoreJournalError(
                     f"the erasure journal of {core.name} has entries, but its replay cannot "
                     f"be recorded as due: {exc}") from None  # fmt: skip
+        if core.host_applied:
+            on_host.append(core.name)
+            continue
         services.update(_services(config_dir, folder, core, user, init_image,
                                   bind_journal=bind_journal))  # fmt: skip
         volumes[core.volume] = None
@@ -449,8 +507,10 @@ def generate_override(config_dir: Path, repo_root: Path) -> Path | None:
     except OSError as exc:
         raise CoreJournalError(str(exc)) from None
     out.parent.mkdir(parents=True, exist_ok=True)
-    common.atomic_write(
-        out, common.generated_override_text({"services": services, "volumes": volumes}))
+    document: dict = {"services": services, "volumes": volumes}
+    if on_host:
+        document[HOST_JOURNALS] = on_host
+    common.atomic_write(out, common.generated_override_text(document))
     return out
 
 
@@ -470,6 +530,14 @@ def mark_before_restore(config_dir: Path, repo_root: Path, volume: str, *, trigg
     module_actions.mark(
         config_dir, repo_root, addons=[], trigger=trigger, restore_point=restore_point,
         correlation_id=correlation_id, core=names)
+
+
+def restore_services(config_dir: Path, repo_root: Path, volume: str) -> list[str]:
+    """The services and the database that run on `volume`, where it is the database of a
+    module whose replay the restore leaves due: they are down while it is written."""
+    return [service for name in by_restored_volumes([volume])
+            for core in (module(name),) if restore_due(config_dir, repo_root, core)
+            for service in (core.frontend, core.backend, core.database)]
 
 
 def upgrade_warning(config_dir: Path, target_root: Path) -> str | None:
@@ -520,7 +588,8 @@ def blocker(config_dir: Path, repo_root: Path, core: CoreModule) -> tuple[str, s
         return None
     if unreadable:
         return "replay_due", unreadable
-    if kept(config_dir, repo_root, core):
+    # A journal papaia-ctl applies matters to the module only while a replay is due.
+    if not core.host_applied and kept(config_dir, repo_root, core):
         if not journals(config_dir, core.name):
             return "journal_unusable", (
                 f"the {core.title} is not configured with its erasure journal yet; "
@@ -535,7 +604,7 @@ def plan(config_dir: Path, repo_root: Path, profiles: Iterable[str] | None = Non
     """What `start` does for the core modules before the core comes up, as tab-separated
     lines, nothing for a module without a journal and without a due step:
 
-        MODULE <name> <backend> <frontend> <database> <init service> <title>
+        MODULE <name> <backend> <frontend> <database> <init service or -> <title>
         HOLD <why>                     the module's services are not created
         TRIGGER <trigger> <cid>        a step is due
         ACTION <action>                in the order they run
@@ -554,7 +623,7 @@ def plan(config_dir: Path, repo_root: Path, profiles: Iterable[str] | None = Non
         hold = None
         if unreadable and (on or has_entries(config_dir, core)) and supported(repo_root, core):
             hold = unreadable
-        elif on:
+        elif on and (actions or not core.host_applied):
             hold = problem(config_dir, core)
             if hold is None and not journals(config_dir, core.name):
                 hold = "the configuration was not rendered with its erasure journal"
@@ -564,11 +633,13 @@ def plan(config_dir: Path, repo_root: Path, profiles: Iterable[str] | None = Non
                 + ("kept: switch the profile lifecycle on"
                    if supported(repo_root, core) else
                    "kept by the pinned version: run a release with "
-                   f"{core.name} {'.'.join(map(str, core.since))} or newer"))
-        if not on and not actions and hold is None:
+                   f"{core.product} {'.'.join(map(str, core.since))} or newer"))
+        if hold is None and not actions and (core.host_applied or not on):
             continue
         lines.append("\t".join(("MODULE", core.name, core.backend, core.frontend,
-                                core.database, core.init_service, core.title)))  # fmt: skip
+                                core.database,
+                                "-" if core.host_applied else core.init_service,
+                                core.title)))  # fmt: skip
         if hold is not None:
             lines.append(f"HOLD\t{_one_line(hold)}")
         elif actions:

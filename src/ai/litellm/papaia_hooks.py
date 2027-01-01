@@ -667,6 +667,16 @@ LEARN_AGAIN = 120.0
 LEARN_TIMEOUT = 5.0
 # The alias papaia-memory asks while it learns (MEMORY_MODEL of its compose service).
 LEARN_ALIAS = "papaia-structured"
+# No entry is rated above this, so a model of this class or higher may be told every one.
+HIGHEST_ENTRY_CLASS = "confidential"
+# Routes that hold no conversation of a person: their class says nothing about what an earlier
+# answer was told.
+_NO_CONVERSATION = frozenset(
+    {LEARN_ALIAS, "papaia-embed", "papaia-rerank", "voice-stt", "voice-tts"})
+# In the place of an earlier answer that cannot be checked.
+LEFT_OUT = (
+    "[Frühere Antwort ausgelassen: Das Gedächtnis ist nicht erreichbar. / "
+    "Earlier answer left out: the memory cannot be reached.]")
 # The request for the title of a conversation repeats what the person wrote.
 _TITLE_RE = re.compile(
     r"\s*((write|provide|generate|create|analyze|detect)\b[^\n]{0,200}\b(title|conversation)"
@@ -901,6 +911,18 @@ def without_higher(messages, high, low):
     return _without(messages, telling)
 
 
+def _left_out(messages):
+    """The conversation without what was answered before the person's last message: each such
+    answer is replaced by a note, and the arguments of its calls are emptied."""
+    last = max((i for i, m in enumerate(messages)
+                if isinstance(m, dict) and m.get("role") == "user"), default=0)
+    out = _without(messages[:last], lambda _: True)
+    for before, after in zip(messages[:last], out, strict=True):
+        if isinstance(after, dict) and after.get("role") == "assistant" and _texts(before):
+            after["content"] = LEFT_OUT
+    return out + messages[last:]
+
+
 def _without(messages, telling):
     """The conversation without the sentences of earlier answers, and the arguments of earlier
     calls, that tell."""
@@ -1051,6 +1073,13 @@ class _Lost:
 
 class _Module(str):
     """The name of a module that asks without a person, in the place of her token."""
+
+
+class _Block(str):
+    """The block of a request. `withheld`: the lines of her own entries that a switch of hers
+    holds back; they go to no model, the history is only compared with them."""
+
+    withheld = ""
 
 
 class _Held:
@@ -1233,11 +1262,12 @@ class _PersonMemory(CustomLogger):
         except Exception as error:  # noqa: BLE001 - learning never touches a conversation
             _memory_log(f"nothing learned ({type(error).__name__})")
 
-    def _may_learn(self, route_class):
+    def _may_learn(self, route_class, data_class):
         """Learning gives the message to a second model: never one rated below the route the
-        person chose, and none while that route is not known."""
+        person chose or below the class the request names, and none while that route is not
+        known."""
         learner = self.lowest_class(LEARN_ALIAS) if route_class else None
-        return learner is not None and _RANK[learner] >= _RANK[route_class]
+        return learner is not None and _RANK[learner] >= max(_RANK[route_class], _RANK[data_class])
 
     def _hand_on(self, token, messages, conversation, data_class):
         message = said_now(messages)
@@ -1263,13 +1293,15 @@ class _PersonMemory(CustomLogger):
         else:
             answer = await self._post("/v1/context", token, {"route_class": route_class, **size},
                                       MEMORY_TIMEOUT)
-        if answer.status_code == 401:
-            return ""  # an expired token seen for the first time, or nobody's
+        # A token that is not accepted (401) counts as no answer: nothing can be compared then.
         if answer.status_code != 200 or len(answer.content) > MEMORY_MAX_BYTES:
             raise ValueError(f"status {answer.status_code}")
-        block = answer.json()["block"]
-        if not isinstance(block, str):
+        given = answer.json()
+        block, withheld = given["block"], given.get("withheld", "")
+        if not isinstance(block, str) or not isinstance(withheld, str):
             raise ValueError("no block")
+        block = _Block(block)
+        block.withheld = withheld
         return block
 
     async def async_pre_call_hook(self, user_api_key_dict, cache, data, call_type):
@@ -1296,8 +1328,7 @@ class _PersonMemory(CustomLogger):
             module, named = None, self._named_class(data)
             if token is None or named is None:
                 return data
-        if self._clock() < self._quiet_until:
-            return data
+        route_class = None
         try:
             # A request that names a way of its own may end at a model nobody judged here.
             own_way = any(data.get(name) for name in ROUTING_FIELDS) or _routing_fields(
@@ -1305,34 +1336,58 @@ class _PersonMemory(CustomLogger):
             route_class = None if own_way else self.lowest_class(data.get("model"))
             if route_class:
                 route_class = min(route_class, named, key=_RANK.__getitem__)
+            if self._clock() < self._quiet_until:
+                if module is not None:
+                    self._unchecked(data, messages, route_class)
+                return data
             room = self.room(data.get("model")) if route_class else None
             block = await self._ask(token, route_class, room) if route_class else ""
             told, classes = await self._told(
                 token, module, data, route_class, room) if block else ({}, {})
-            learn = self._may_learn(route_class)
+            data_class = self._conversation_class(data, route_class)
+            learn = self._may_learn(route_class, data_class)
             messages = await self._fitting(token, messages, route_class, block, room)
             data["messages"] = messages
         except Exception as error:  # noqa: BLE001 - a conversation never fails for its memory
             if _away(error):  # a fault of this one request pauses nobody else
                 self._quiet_until = self._clock() + MEMORY_PAUSE
             _memory_log(f"no memory ({type(error).__name__})")
+            if module is not None:
+                self._unchecked(data, messages, route_class)
             return data
         if learn and module is not None:  # nothing is learned where no person speaks
-            self._hand_on(token, messages, conversation,
-                          self._conversation_class(data, route_class))
+            self._hand_on(token, messages, conversation, data_class)
         if block:
             self._hold(data, messages, block, told, classes, person=module is not None)
-            data["messages"] = add_block(messages, block)
+            # A plain string: nothing but the block itself goes on with the request.
+            data["messages"] = add_block(messages, str(block))
         return data
+
+    def _unchecked(self, data, messages, route_class):
+        """Without papaia-memory nobody can tell which sentences of an earlier answer repeat an
+        entry. Where a model of this conversation may be told more than this one, the earlier
+        answers are left out."""
+        try:
+            if route_class is None or (
+                    _RANK[route_class] < _RANK[HIGHEST_ENTRY_CLASS]
+                    and any(_RANK[found] > _RANK[route_class] for alias, found
+                            in (self._guard.route_classes() or {}).items()
+                            if alias not in _NO_CONVERSATION)):
+                data["messages"] = _left_out(messages)
+        except Exception as error:  # noqa: BLE001 - a conversation never fails for its memory
+            _memory_log(f"history not left out ({type(error).__name__})")
 
     async def _fitting(self, token, messages, route_class, block, room):
         """The conversation as the model of this route may see it."""
-        if route_class == HIGHEST_CLASS or not any(
+        held = getattr(block, "withheld", "")
+        if (route_class == HIGHEST_CLASS and not held) or not any(
                 isinstance(m, dict) and m.get("role") == "assistant" for m in messages):
             return messages
         # All there is, on both sides: a larger model may have been told more than this one
         # takes, and what only lacks room in this request is no secret from it.
         high = await self._ask(token, HIGHEST_CLASS, MEMORY_MOST_ROOM)
+        # What a switch of hers holds back is in no block, and earlier answers may repeat it.
+        high = "\n".join(filter(None, (high, getattr(high, "withheld", "") or held)))
         if high == block:
             return messages
         low = block

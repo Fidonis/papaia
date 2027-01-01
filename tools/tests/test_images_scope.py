@@ -502,8 +502,12 @@ py_cli() {
     case "$1" in
         image-trust-anchor) echo "@TRUSTED@"; return ;;
         new-correlation-id) echo "@CORRELATION@"; return ;;
-        # No unfinished staged upgrade: no restore point to keep.
-        upgrade-stage) [ "$2" = restore-point ] && return 0; echo "py_cli $*"; return ;;
+        # No unfinished staged upgrade: no restore point to keep. `moved` answers for the
+        # add-ons of the stage plan, here the one with a new checkout.
+        upgrade-stage)
+            [ "$2" = restore-point ] && return 0
+            if [ "$2" = moved ]; then printf 'MOVED\\twiki\\t%s\\n' "@TMP@/new/wiki"; fi
+            echo "py_cli $*"; return ;;
         active-addons) echo wiki; return ;;
         addon-override-files) return ;;
         # The env the image check lists with (lib/addons.py): here the one `up` uses.
@@ -967,3 +971,61 @@ def test_the_redirect_test_binds_no_fixed_port():
     assert 'HTTPServer(("127.0.0.1", 0)' in text
     assert "_serve(5" not in text
 
+
+# ── upgrade --addon-path: the images of the new version ─────────────────────
+
+_NEW_IMAGE = f"{WIKI}:2.0.0@{D2}"
+
+
+def _moving(tmp_path: Path, *flags: str, compose: bool = True, **kwargs):
+    """`upgrade` with a new checkout of wiki that starts another image."""
+    new = tmp_path / "new" / "wiki"
+    new.mkdir(parents=True)
+    if compose:
+        (new / "docker-compose.yml").write_text("services: {}\n")
+    (new / ".env").write_text(f"WIKI_IMAGE={_NEW_IMAGE}\n", "utf-8")
+    call = " ".join(["cmd_upgrade", f"--addon-path=wiki={new.as_posix()}", *flags])
+    done = _upgrade_addons(tmp_path, call, **kwargs)
+    return done, done.stdout.splitlines(), new.as_posix()
+
+
+@pytest.mark.parametrize("option", ["", "--accept-unlisted-images=wiki"])
+def test_stage_0_checks_the_running_and_the_new_version_before_r0(tmp_path, option):
+    done, calls, new = _moving(tmp_path, "-y", *option.split())
+    assert done.returncode == 0, done.stderr
+    assert _addon_listed(calls) == [f"{WIKI}:1.0.0@{D3}", _NEW_IMAGE]
+    verify = next(i for i, c in enumerate(calls) if "image-verify" in c)
+    assert calls[verify].count("--addon-images=wiki=") == 1
+    assert verify < calls.index("backup")
+    if option:
+        assert f"/accept-wiki={new}" in calls[verify]
+
+
+def test_a_dry_run_checks_the_new_version_as_well(tmp_path):
+    done, calls, _ = _moving(tmp_path, "--dry-run", "--accept-unlisted-images=wiki")
+    assert done.returncode == 0, done.stderr
+    assert _NEW_IMAGE in _addon_listed(calls)
+    assert "backup" not in calls
+
+
+@pytest.mark.parametrize("mode", ["-y", "--dry-run"])
+def test_a_refused_image_of_the_new_version_stops_in_stage_0(tmp_path, mode):
+    done, calls, _ = _moving(tmp_path, mode, verify=2)
+    assert done.returncode == 2
+    assert _NEW_IMAGE in _addon_listed(calls)
+    assert "backup" not in calls
+    assert not any(c.startswith(("stop", "phase2", "cmd_start")) for c in calls)
+    assert "checkout --detach" not in (tmp_path / "git.log").read_text("utf-8")
+
+
+def test_a_new_version_whose_images_cannot_be_listed_stops_in_stage_0(tmp_path):
+    done, calls, _ = _moving(tmp_path, "-y", compose=False)
+    assert done.returncode == 2
+    assert "leave --addon-path=wiki=DIR out" in done.stderr
+    assert "backup" not in calls
+
+
+def test_insecure_images_lists_no_new_version(tmp_path):
+    done, calls, _ = _moving(tmp_path, "-y", "--insecure-images")
+    assert done.returncode == 0, done.stderr
+    assert _NEW_IMAGE not in _addon_listed(calls)

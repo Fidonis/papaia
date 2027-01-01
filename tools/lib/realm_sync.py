@@ -55,8 +55,8 @@ What it manages:
   `papaia-confirm`, `papaia-legal-hold`; each declared `<module>-admin` role joins
   `papaia-admin` once and is marked `papaia.admin-composite=added`; a marked role an
   operator took out of the composite by hand stays out (a note names it); `papaia-admin`
-  never includes `papaia-auditor`, `papaia-operator` or `papaia-legal-hold` (separation of
-  duties);
+  never includes `papaia-auditor`, `papaia-operator`, `papaia-legal-hold` or
+  `agentgateway-editor` (separation of duties);
 - the token scope of each sign-in client: its module's roles, the roles of every
   `visible_for_roles` of a page that exist, the roles a module's widgets name among its
   own and `papaia-confirm`. `papaia-admin` never enters it, nor
@@ -284,7 +284,9 @@ MAX_EXCHANGE_SCOPES = 12
 PLATFORM_ROLES = ("papaia-admin", "papaia-auditor", "papaia-confirm", "papaia-legal-hold")
 ADMIN_ROLE = "papaia-admin"
 # Separation of duties (security 1.3): never part of the papaia-admin composite.
-NOT_IN_ADMIN = ("papaia-auditor", "papaia-operator", "papaia-legal-hold")
+NOT_IN_ADMIN = ("papaia-auditor", "papaia-operator", "papaia-legal-hold",
+                # Changing models is its own grant (ADR 0056).
+                "agentgateway-editor")
 # The one platform role a module reads from its own token (second person for approvals).
 # papaia-admin is never in a module client's scope: it is a composite of every module's
 # admin role and of the manager's realm-management roles; an admin gets the module's own
@@ -1006,18 +1008,20 @@ def _add_installation(register: Register, config_dir: Path, register_path: Path)
     return register if installation is None else register.with_installation(installation)
 
 
-def layered_register(config_dir: Path) -> Register:
+def layered_register(config_dir: Path, path: Path | None = None) -> Register:
     """`load_register` with the installation layer of `config_dir`, for whoever changes the
-    realm or releases rights: RealmSyncError where the layer cannot be used."""
-    return _add_installation(load_register(), config_dir, REGISTER_PATH)
+    realm or releases rights: RealmSyncError where the layer cannot be used. `path` is the
+    register of another core tree."""
+    register = load_register() if path is None else load_register(path)
+    return _add_installation(register, config_dir, path or REGISTER_PATH)
 
 
-def reading_register(config_dir: Path) -> Register:
+def reading_register(config_dir: Path, path: Path | None = None) -> Register:
     """`layered_register` for readers that must not stop the stack: a layer that cannot be
     used is a warning, and the platform layer alone counts, so no installed name is known
     and nothing is released for one."""
     try:
-        return layered_register(config_dir)
+        return layered_register(config_dir, path)
     except RealmSyncError as exc:
         reason = str(exc)
     if reason not in _WARNED:
@@ -1029,7 +1033,7 @@ def reading_register(config_dir: Path) -> Register:
             file=sys.stderr,
             flush=True,
         )
-    register = copy.copy(load_register())
+    register = copy.copy(load_register() if path is None else load_register(path))
     register.layered = True
     register.degraded = reason
     return register

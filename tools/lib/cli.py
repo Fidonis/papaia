@@ -126,6 +126,7 @@ from . import (
     support,
     topology,
     upgrade,
+    upgrade_fetch,
     upgrade_stages,
     work_history,
     work_presets,
@@ -1316,6 +1317,41 @@ def cmd_model_migrate_report(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_model_config(args: argparse.Namespace) -> int:
+    """`model-config-*`: the operator's models for papaia-manager (lib/model_config.py). One
+    JSON document on stdout; exit 3 when a change is refused and nothing was written."""
+    from . import model_config
+
+    config_dir, repo_root = Path(args.config_dir), Path(args.repo_root)
+    # Popped, so that nothing this command starts sees the key.
+    key = os.environ.pop(model_config.KEY_ENV, None) or None
+    action = args.command.removeprefix("model-config-")
+    try:
+        if action == "show":
+            answer = model_config.show(config_dir, repo_root)
+        elif action == "check":
+            request = model_config.load_request(Path(args.request))
+            answer = model_config.check(config_dir, repo_root, request, key)
+        elif action == "apply":
+            request = model_config.load_request(Path(args.request))
+            answer = model_config.apply(config_dir, repo_root, request, args.person, key)
+        elif action == "approve":
+            answer = model_config.approve(config_dir, repo_root, args.id, args.person)
+        elif action == "reject":
+            answer = model_config.reject(config_dir, args.id, args.person)
+        else:
+            answer = model_config.revert(config_dir, args.id, args.person)
+    except model_config.UsageError as exc:
+        print(f"ERROR: {exc}", file=sys.stderr)
+        return 2
+    except model_config.Refused as exc:
+        print(json.dumps(model_config.result("refused", errors=exc.errors), ensure_ascii=False))
+        print(f"ERROR: {exc}", file=sys.stderr)
+        return 3
+    print(json.dumps(answer, ensure_ascii=False))
+    return 0
+
+
 def cmd_rag_egress(args: argparse.Namespace) -> int:
     """`papaia-ctl rag egress`: the allow list of the RAG ingester at papaia-egress follows
     its job catalog again (lib/rag_network.py). The proxy reads the new list within
@@ -1366,6 +1402,9 @@ def _settings_change(args: argparse.Namespace, change) -> int:
         return 3
     if not outcome.changed:
         print(f"{args.key} unchanged.")
+    elif outcome.at_start and args.key == settings.CURRENCY_KEY:
+        print(f"{args.key} stored; the gateway's price list carries it after the next "
+              "'papaia-ctl start'.")
     elif outcome.at_start:
         print(f"{args.key} stored; new chats start with it after the next 'papaia-ctl start'.")
     elif outcome.at_once:
@@ -1964,7 +2003,7 @@ def _upgrade_unlisted(problems: list[images.Problem], owners: list[str | None],
         if manifest is None or not isinstance(manifest, dict):
             print(f"ERROR: {error or 'add-on manifest is not a mapping'}", file=sys.stderr)
             return 2
-        print(f"Add-on {name} runs image(s) whose repositories the bill of materials of the "
+        print(f"Add-on {name} has image(s) whose repositories the bill of materials of the "
               "target does not list:")
         for line in images.addon_disclosure(name, addon_path, manifest, refs):
             print(line)
@@ -1985,7 +2024,8 @@ def _unlisted_hint(problems: list[images.Problem], owners: list[str | None]) -> 
     for name in sorted(n for n, all_unlisted in refused.items() if all_unlisted):
         print(f"Add-on {name} is not part of the target's delivery. If you trust it, re-run "
               f"'papaia-ctl upgrade' with --accept-unlisted-images={name}: exactly the digests "
-              "it runs now are then accepted for it, and the decision is audited.",
+              "it runs now, and with --addon-path those of its new version, are then accepted "
+              "for it, and the decision is audited.",
               file=sys.stderr)
 
 
@@ -3811,16 +3851,52 @@ def cmd_core_journal_images(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_core_journal_restore_services(args: argparse.Namespace) -> int:
+    """What a restore stops before it writes `--volume`, one line (lib/core_journal.py);
+    nothing for every other volume."""
+    print(" ".join(core_journal.restore_services(
+        Path(args.config_dir), Path(args.repo_root), args.volume)))
+    return 0
+
+
+def cmd_knowledge_journal(args: argparse.Namespace) -> int:
+    """The steps of `start` that apply the erasure journal of the search server
+    (lib/knowledge_journal.py): `script` prints what runs in its container, `begin` the
+    first request (nothing with an empty journal), `match` the second request from the
+    first answer, `row` the `erasure_replayed` line from the second one. Answers and
+    requests pass on standard input and output: they name persons. Exit 3 on any failure."""
+    # Here, not at the top: it needs papaia_kit, which a node does not have.
+    from . import knowledge_journal
+
+    config_dir = Path(args.config_dir)
+    try:
+        if args.step == "script":
+            print(knowledge_journal.SCRIPT)
+        elif args.step == "begin":
+            request = knowledge_journal.holders_request(config_dir)
+            if request is not None:
+                print(json.dumps(request))
+        elif args.step == "match":
+            found = knowledge_journal.answer(sys.stdin.read())
+            print(json.dumps(knowledge_journal.matched(config_dir, Path(args.repo_root), found)))
+        else:
+            print(knowledge_journal.replayed_row(sys.stdin.read(), args.cid or ""))
+    except knowledge_journal.KnowledgeJournalError as exc:
+        print(f"ERROR: {exc}", file=sys.stderr)
+        return 3
+    return 0
+
+
 def cmd_core_journal_unsupported(args: argparse.Namespace) -> int:
     """Exit 0 when the pinned papaia-work of this checkout keeps no erasure journal."""
     return int(core_journal.supported(Path(args.repo_root), core_journal.WORKPLACE))
 
 
 def cmd_core_journal_replays(args: argparse.Namespace) -> int:
-    """Exit 0 when a restore that writes the database of the workplace leaves its erasure
-    journal to be applied, 1 when nothing applies it."""
+    """Exit 0 when a restore that writes the database of the core module --module leaves
+    its erasure journal to be applied, 1 when nothing applies it."""
     due = core_journal.restore_due(Path(args.config_dir), Path(args.repo_root),
-                                   core_journal.WORKPLACE)  # fmt: skip
+                                   core_journal.module(args.module))  # fmt: skip
     return 0 if due else 1
 
 
@@ -4239,6 +4315,16 @@ def cmd_restore_selectors(args: argparse.Namespace) -> int:
 # arithmetic and the migration ledger. Output is TSV for the same reason the
 # backup commands use it -- `read` consumes it without a JSON parser.
 # ─────────────────────────────────────────────────────────────────────────
+
+
+def cmd_upgrade_fetch(args: argparse.Namespace) -> int:
+    """Fetch the release tags (lib/upgrade_fetch.py). Exit 1 when that failed, with the
+    reason on standard output: the caller goes on with the tags of the checkout."""
+    reason = upgrade_fetch.fetch_tags(Path(args.repo_root))
+    if reason is None:
+        return 0
+    print(reason)
+    return 1
 
 
 def cmd_upgrade_resolve(args: argparse.Namespace) -> int:
@@ -4706,6 +4792,19 @@ def cmd_upgrade_stage(args: argparse.Namespace) -> int:
             plain = us.restore_point_is_plain(config_dir, state["restore_point"])
             print(f"R0_PLAIN\t{int(plain)}")
             print(f"CORE_DUE\t{int(core_due)}")
+        elif args.action == "moved":
+            # The add-ons a stage upgrades: of the plan in --steps-file (stage 0), else of
+            # the run in progress, those whose stage has not completed.
+            if args.steps_file:
+                steps = json.loads(Path(args.steps_file).read_text(encoding="utf-8"))
+                state = None
+            else:
+                state = us.load_state(config_dir)
+                running = state is not None and state["finished"] is None \
+                    and state["abandoned"] is None
+                steps = state["steps"] if running else []
+            for name, path in us.moved_addons(steps, state):
+                print(f"MOVED\t{name}\t{path}")
         elif args.action == "steps":
             deployed = deployment.load(config_dir)
             state, stages = us.steps_to_run(
@@ -6103,6 +6202,23 @@ def build_parser() -> argparse.ArgumentParser:
     p_catalog_render.add_argument("--require-presets", action="store_true")
     p_catalog_render.set_defaults(func=cmd_catalog_render)
 
+    p_model_show = sub.add_parser("model-config-show")
+    p_model_show.set_defaults(func=cmd_model_config)
+
+    for action in ("check", "apply"):
+        p_model_change = sub.add_parser(f"model-config-{action}")
+        p_model_change.add_argument("--request", required=True)
+        p_model_change.set_defaults(func=cmd_model_config)
+        if action == "apply":
+            p_model_change.add_argument("--requested-by", dest="person", required=True)
+
+    for action, flag in (("approve", "--approved-by"), ("reject", "--rejected-by"),
+                         ("revert", "--requested-by")):
+        p_model_change = sub.add_parser(f"model-config-{action}")
+        p_model_change.add_argument("--id", required=True)
+        p_model_change.add_argument(flag, dest="person", required=True)
+        p_model_change.set_defaults(func=cmd_model_config)
+
     p_rag_egress = sub.add_parser("rag-egress")
     p_rag_egress.set_defaults(func=cmd_rag_egress)
 
@@ -6556,6 +6672,9 @@ def build_parser() -> argparse.ArgumentParser:
     p_backup_delete.add_argument("--restore-point", action="append", required=True)
     p_backup_delete.set_defaults(func=cmd_backup_delete)
 
+    p_upgrade_fetch = sub.add_parser("upgrade-fetch")
+    p_upgrade_fetch.set_defaults(func=cmd_upgrade_fetch)
+
     p_upgrade_resolve = sub.add_parser("upgrade-resolve")
     p_upgrade_resolve.add_argument("--tags-file", required=True)
     p_upgrade_resolve.add_argument("--version", default=None)
@@ -6597,7 +6716,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_upgrade_stage.add_argument(
         "action",
         choices=["plan", "identity-check", "restore-point", "kept-key", "begin", "block", "record",
-                 "resume-check", "steps", "finish", "release-lock", "finalize",
+                 "resume-check", "steps", "moved", "finish", "release-lock", "finalize",
                  "rollback-plan", "rollback-scope", "rollback-env", "rollback-volumes",
                  "rollback-addon-volumes", "rollback-journals", "rollback-done"],
     )
@@ -6672,10 +6791,20 @@ def build_parser() -> argparse.ArgumentParser:
     p_cj_plan.set_defaults(func=cmd_core_journal_plan)
     sub.add_parser("core-journal-blocked-services").set_defaults(
         func=cmd_core_journal_blocked_services)
-    sub.add_parser("core-journal-replays").set_defaults(func=cmd_core_journal_replays)
+    p_cj_replays = sub.add_parser("core-journal-replays")
+    p_cj_replays.add_argument("--module", choices=[m.name for m in core_journal.MODULES],
+                              default=core_journal.WORKPLACE.name)  # fmt: skip
+    p_cj_replays.set_defaults(func=cmd_core_journal_replays)
+    p_knowledge = sub.add_parser("knowledge-journal")
+    p_knowledge.add_argument("step", choices=["script", "begin", "match", "row"])
+    p_knowledge.add_argument("--cid", default=None)
+    p_knowledge.set_defaults(func=cmd_knowledge_journal)
     sub.add_parser("core-journal-unsupported").set_defaults(
         func=cmd_core_journal_unsupported)
     sub.add_parser("core-journal-images").set_defaults(func=cmd_core_journal_images)
+    p_cj_services = sub.add_parser("core-journal-restore-services")
+    p_cj_services.add_argument("--volume", required=True)
+    p_cj_services.set_defaults(func=cmd_core_journal_restore_services)
     p_cj_mark = sub.add_parser("core-journal-restore-mark")
     p_cj_mark.add_argument("--volume", required=True)
     p_cj_mark.add_argument("--trigger", choices=module_actions.TRIGGERS, required=True)

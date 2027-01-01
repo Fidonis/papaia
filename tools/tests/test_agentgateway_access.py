@@ -7,6 +7,7 @@ from __future__ import annotations
 import base64
 import json
 import os
+import re
 import shutil
 import subprocess
 from pathlib import Path
@@ -26,6 +27,7 @@ from lib import (
     direct_ports,
     ingress,
     model_file,
+    realm_sync,
 )
 
 SRC = REPO / "src"
@@ -206,6 +208,37 @@ def test_the_realm_has_the_role_in_papaia_admin_and_the_client_one_callback(inst
     url = common.parse_env_file(installation.config / ".env")["AGENTGATEWAY_PUBLIC_URL"]
     assert client["redirectUris"] == [f"{url}/api/auth/callback"]
     assert not client["publicClient"] and not client["directAccessGrantsEnabled"]
+
+
+def test_the_editor_role_is_given_on_purpose_and_part_of_no_composite(installation):
+    realm = json.loads((installation.config
+                        / "infra/keycloak/realm-import/papaia-realm.json").read_text("utf-8"))
+    roles = {r["name"]: r for r in realm["roles"]["realm"]}
+    assert "agentgateway-editor" in roles
+    for role in roles.values():
+        assert "agentgateway-editor" not in role.get("composites", {}).get("realm", []), role
+    # A composite made by hand is taken back with the next realm sync.
+    assert "agentgateway-editor" in realm_sync.NOT_IN_ADMIN
+
+
+def test_the_notice_of_the_ui_names_where_models_are_changed(installation):
+    """ADR 0056: the UI stays read-only and says who changes models and where."""
+    assert "ui-notice" not in [r["name"] for r in _config(installation)["routes"]]
+    (route,) = [r for r in _with_keys(installation)["routes"] if r["name"] == "ui-notice"]
+
+    assert route["gateways"] == ["ui"]
+    ((match),) = route["matches"]
+    assert match["method"] == "GET"
+    pattern = match["path"]["regex"]
+    assert re.search(pattern, "/ui/assets/index-CBnCUS7A.js")
+    for other in ("/ui/assets/editor.api-DiAoigfM.js", "/ui/assets/index-a.css", "/api/config",
+                  "/ui/assets/index-a.js/../../api/config", "/v1/models"):
+        assert not re.search(pattern, other), other
+    said = route["policies"]["transformations"]["response"]["body"]
+    assert agentgateway_access.NOTICE_SHIPPED in said
+    assert "papaia-manager" in said and "agentgateway-editor" in said
+    assert route["policies"]["buffer"]["response"]["maxBytes"] >= 4 * 1024 * 1024
+    assert route["backends"] == [{"internal": "forward"}]
 
 
 def test_the_proxy_and_the_direct_port_reach_the_ui_and_nothing_else():
