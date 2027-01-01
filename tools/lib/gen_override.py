@@ -983,9 +983,11 @@ def _declared_networks(config_dir: Path, repo_root: Path, name: str, project: st
 
 
 # The driver option that keeps the Docker host off an internal network: `internal: true`
-# alone leaves the host an address on it. Docker Engine knows it from 27.1.
+# alone leaves the host an address on it. Docker Engine accepts the mode `isolated` of
+# `gateway_mode_ipv4`, on an internal network, from 28.0 (its release notes); 27.x knows the
+# option only with `nat` and `routed` and refuses to create the network with this value.
 GATEWAY_ISOLATED = {"com.docker.network.bridge.gateway_mode_ipv4": "isolated"}
-_ISOLATED_SINCE = (27, 1)
+_ISOLATED_SINCE = (28, 0)
 
 
 def _engine_version() -> tuple[int, ...] | None:
@@ -1005,21 +1007,23 @@ def _engine_version() -> tuple[int, ...] | None:
 def _link_network_body(link: ServiceLink, target: str, name: str) -> dict:
     """The network of a link, as its add-on's override creates it: a bridge network without a
     bridge name of its own, internal, without the host's gateway address, labelled with the
-    feature and the pair (`<module>:<add-on>`). An engine older than 27.1, which does not know
-    the driver option, gets none (a warning says the host keeps an address there); one that
-    cannot be asked gets it, the engines the core documents being newer."""
+    feature and the pair (`<module>:<add-on>`). An engine older than 28.0, which does not know
+    the mode, and one that cannot be asked get the network without the driver option: it is
+    created all the same and the add-on starts, and a warning says the host keeps an address on
+    it."""
     body: dict = {
         "name": link.network, "driver": "bridge", "internal": True,
         "labels": {LINK_LABEL: f"{target}:{name}"},
     }
     version = _engine_version()
-    if version is None or version >= _ISOLATED_SINCE:
+    if version is not None and version >= _ISOLATED_SINCE:
         body["driver_opts"] = dict(GATEWAY_ISOLATED)
     else:
+        shown = ".".join(map(str, version)) if version else "(unknown)"
         print(
             f"WARNING: the link network of '{name}' keeps an address of the Docker host: the"
-            f" engine {'.'.join(map(str, version))} does not know the driver option"
-            " gateway_mode_ipv4 (Docker 27.1 or newer does)",
+            f" engine {shown} is not known to accept the driver option gateway_mode_ipv4"
+            " isolated (Docker 28.0 or newer does)",
             file=sys.stderr,
         )
     return body

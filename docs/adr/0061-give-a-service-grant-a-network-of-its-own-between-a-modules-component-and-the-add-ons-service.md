@@ -55,8 +55,10 @@ audience.
 - Y's override (`docker-compose.<Y>-link-<X>.override.yml`) creates the network (a plain `bridge`
   network, internal, with the driver option `com.docker.network.bridge.gateway_mode_ipv4:
   isolated` so the Docker host has no address on it, labelled `de.fidonis.papaia.link:
-  <module>:<add-on>`; no fixed addresses, no range of its own; an engine older than 27.1, which
-  does not know the option, gets none and a warning says the host keeps an address) and puts Y's service on it besides the networks it
+  <module>:<add-on>`; no fixed addresses, no range of its own; an engine older than 28.0, which
+  does not accept the mode `isolated` (27.x knows the option with `nat` and `routed` only), or
+  one that cannot be asked, gets the network without the option, so it is created and the
+  add-on starts, and a warning says the host keeps an address) and puts Y's service on it besides the networks it
   has. The core's subnet pool gives it a block like any network an add-on's project creates
   (`PAPAIA_SUBNET_POOL`), so it cannot meet the fixed addresses of the module.
 - X's override (`docker-compose.<X>-offer-<Y>.override.yml`, the offer override of ADR 0027,

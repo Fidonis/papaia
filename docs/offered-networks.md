@@ -161,8 +161,9 @@ audience an installed add-on serves is active, the core creates one internal net
 pair with two members, the module's component and the add-on's service
 ([ADR 0061](adr/0061-give-a-service-grant-a-network-of-its-own-between-a-modules-component-and-the-add-ons-service.md)).
 The add-on's override (`docker-compose.<add-on>-link-<module>.override.yml`) creates it as a
-plain `bridge` network that is `internal` and has `gateway_mode_ipv4: isolated` (Docker 27.1 or
-newer; older engines keep the host's address on it and get a warning), labelled
+plain `bridge` network that is `internal` and has `gateway_mode_ipv4: isolated` (Docker Engine 28.0 or
+newer; an older engine, or one that cannot be asked, creates the network without the option,
+so the host keeps an address on it, and a warning says so), labelled
 `de.fidonis.papaia.link: <module>:<add-on>`; the
 module's override is an optional offer override (`docker-compose.<module>-offer-<add-on>.override.yml`).
 The service must serve `https` under a name its `pki:` certificate covers, and its name must

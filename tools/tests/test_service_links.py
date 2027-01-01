@@ -35,7 +35,7 @@ REAL_ENGINE_VERSION = gen_override._engine_version
 @pytest.fixture(autouse=True)
 def _engine(monkeypatch):
     """The generated network does not depend on the Docker Engine of the machine."""
-    monkeypatch.setattr(gen_override, "_engine_version", lambda: (27, 5))
+    monkeypatch.setattr(gen_override, "_engine_version", lambda: (28, 1))
 
 
 def _flow_manifest() -> dict:
@@ -356,7 +356,7 @@ def test_the_drift_check_matches_generated_link_files_by_their_names():
 
 @pytest.mark.parametrize(
     ("version", "option"),
-    [((27, 1), True), ((28, 0), True), (None, True), ((26, 1), False)],
+    [((28, 0), True), ((28, 1), True), ((27, 5), False), ((27, 1), False), (None, False)],
 )
 def test_the_gateway_option_is_set_where_the_engine_knows_it(
     tmp_path, capsys, monkeypatch, version, option
@@ -367,6 +367,19 @@ def test_the_gateway_option_is_set_where_the_engine_knows_it(
     assert ("driver_opts" in body) is option
     assert body["internal"] is True and body["driver"] == "bridge"
     assert ("keeps an address of the Docker host" in capsys.readouterr().err) is (not option)
+
+
+def test_an_engine_before_28_0_gets_the_network_and_the_add_on_starts(
+    tmp_path, capsys, monkeypatch
+):
+    """27.x refuses the mode `isolated`: the network is written without the option, so it is
+    created and the add-on starts, and the warning names the version that knows it."""
+    monkeypatch.setattr(gen_override, "_engine_version", lambda: (27, 5))
+    addon_side, module_side = _generate(_world(tmp_path))
+    body = yaml.safe_load(addon_side.read_text())["networks"][LINK]
+    assert "driver_opts" not in body and body["internal"] is True
+    assert yaml.safe_load(module_side.read_text())["networks"] == {LINK: {"external": True}}
+    assert "Docker 28.0 or newer" in capsys.readouterr().err
 
 
 def test_the_engine_version_is_read_from_docker(monkeypatch):
