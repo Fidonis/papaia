@@ -18,7 +18,10 @@ from __future__ import annotations
 
 import base64
 import hashlib
+import html
+import http.cookiejar
 import json
+import re
 import secrets
 import subprocess
 import time
@@ -43,7 +46,7 @@ from tests.test_realm_sync_live import (  # noqa: F401
 from tests.test_realm_sync_policies import _assist, _data
 from tests.test_realm_sync_policies_live import ACCESS_TOKEN, TE, USER, _claims, _secret
 from tests.test_realm_sync_role_claim_live import _code_flow
-from tests.test_realm_sync_task_sources import CONSOLE, TASK_SOURCES, _me, _studio_api
+from tests.test_realm_sync_task_sources import CLI, CONSOLE, TASK_SOURCES, _me, _studio_api
 
 REDIRECT = "https://flow.example.invalid/auth/callback"
 # Clients that hold a pairing on `flow` and whose `flow` tokens are tried at the console.
@@ -452,3 +455,82 @@ def test_a_code_flow_sign_in_at_the_console_names_one_subject_in_both_tokens(syn
     assert claims.get("sub")
     assert claims.get("sid")
     assert _claims(body["id_token"])["sub"] == claims["sub"]
+
+
+def _device_flow(password: str, scope: str) -> tuple[int, dict]:
+    """A person's sign-in at the public `flow-cli` (RFC 8628, PKCE S256): the device
+    authorization request, the forms the person sends in the browser, the token request."""
+    verifier = secrets.token_urlsafe(48)
+    form = {
+        "client_id": CLI,
+        "scope": scope,
+        "code_challenge": _b64(hashlib.sha256(verifier.encode()).digest()),
+        "code_challenge_method": "S256",
+    }
+    try:
+        with urllib.request.urlopen(
+            f"{URL}/realms/papaia/protocol/openid-connect/auth/device",
+            data=urllib.parse.urlencode(form).encode(),
+            timeout=10,
+        ) as resp:
+            device = json.loads(resp.read())
+    except urllib.error.HTTPError as exc:
+        return exc.code, json.loads(exc.read() or b"{}")
+    jar = http.cookiejar.CookieJar()
+    jar._policy.return_ok_secure = lambda cookie, request: True  # plain http on loopback
+    browser = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(jar))
+    url, data = device["verification_uri_complete"], None
+    for fields in ({"username": USER, "password": password}, {"accept": "Yes"}, None):
+        with browser.open(url, data=data, timeout=15) as resp:
+            url, page = resp.url, resp.read().decode()
+        if fields is None:
+            break
+        action = re.search(r'<form[^>]*action="([^"]+)"', page)
+        assert action, "no form"
+        hidden = {}
+        for tag in re.findall(r'<input[^>]*type="hidden"[^>]*>', page):
+            name, value = (re.search(rf'{key}="([^"]*)"', tag) for key in ("name", "value"))
+            if name and value:
+                hidden[name.group(1)] = html.unescape(value.group(1))
+        url = urllib.parse.urljoin(url, html.unescape(action.group(1)))
+        data = urllib.parse.urlencode({**hidden, **fields}).encode()
+    return _post(
+        {
+            "grant_type": "urn:ietf:params:oauth:grant-type:device_code",
+            "client_id": CLI,
+            "device_code": device["device_code"],
+            "code_verifier": verifier,
+        }
+    )
+
+
+def test_flow_cli_signs_a_person_in_for_flow_and_gets_nothing_else(synced):
+    """Fidonis/papaia#1134: the device flow with `aud-flow` names `flow`, like the console's
+    sign-in. No other audience, no delegation, no exchange, by the client or of its token.
+    Keycloak refuses no scope the client lacks in the device flow: it leaves it out."""
+    key, *_, password = synced
+    status, body = _device_flow(password, "openid aud-flow")
+    assert status == 200, body.get("error")
+    claims = _claims(body["access_token"])
+    assert (claims["aud"], claims["azp"]) == ("flow", CLI)
+    assert claims["sid"] and claims["person_id"] == claims["sub"]
+    assert "papaia-admin" not in set(claims.get("roles") or [])
+    for scope in ("aud-papaia-data", "aud-mcp-paperless", "offline_access"):
+        status, other = _device_flow(password, f"openid {scope}")
+        assert status == 200, (scope, other.get("error"))
+        plain = _claims(other["access_token"])
+        assert "aud" not in plain and scope not in plain["scope"].split(), scope
+        assert _claims(other["refresh_token"])["typ"] == "Refresh", scope
+    exchange = {
+        "grant_type": TE,
+        "subject_token": body["access_token"],
+        "subject_token_type": ACCESS_TOKEN,
+        "requested_token_type": ACCESS_TOKEN,
+        "client_id": CLI,
+        "scope": "aud-flow",
+    }
+    status, refused = _post(exchange)
+    assert (status, refused.get("error")) == (400, "invalid_request")
+    for client_id in (CONSOLE, "flow-engine", "papaia-me", "papaia-studio-gateway"):
+        status, result = _exchange(key, client_id, body["access_token"], "openid")
+        assert (status, result["error"]) == (403, "access_denied"), client_id

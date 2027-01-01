@@ -30,7 +30,10 @@ Lehnt `papaia-audit` ein Ereignis des Modell-Gateways oder von `papaia-ctl` als 
 bleibt es in einer Quarantänedatei auf dem Host; in der Kette steht an seiner Stelle ein
 Markerereignis mit dem Grund und dem Prüfwert (SHA-256) des abgelehnten Ereignisses, sodass
 die Kette lückenlos bleibt. `papaia-ctl doctor audit_outbox` warnt, solange eine Quarantäne
-Einträge hat ([Der Audit-Speicher](../../audit.md#rows-papaia-audit-refuses)).
+Einträge hat ([Der Audit-Speicher](../../audit.md#rows-papaia-audit-refuses)). Zeilen, die ein
+Add-on noch in seiner eigenen Datenbank hält, sieht diese Prüfung nicht; sie nennt deshalb die
+aktiven Add-ons. `papaia-ctl doctor siem` warnt, wenn von einem laufenden Add-on mit
+Audit-Zertifikat noch nie ein Ereignis gespeichert wurde.
 
 ## Wer liest
 
