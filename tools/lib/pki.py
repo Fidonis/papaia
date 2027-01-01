@@ -428,9 +428,11 @@ _COMPOSE_BYTES = 1024 * 1024
 
 def _read_compose(addon_path: Path) -> tuple[set[str] | None, str]:
     """The services of the compose file in `addon_path` with those of the files it includes,
-    as Compose reads it: the merge tags `!reset` and `!override` are read as their values
-    (`direct_ports.compose_document`, the loader the core uses for the compose files of
-    add-ons) and `include:` is followed. (None, why) when they cannot be determined: a file
+    as Compose reads it: `!override` is read as its value, and a key under `!reset` is not
+    there, so a service `evil: !reset {}` is not one of the add-on's
+    (`direct_ports.compose_document` with `as_compose`, the loader the core uses for the
+    compose files of add-ons) and `include:` is followed. (None, why) when they cannot be
+    determined: a file
     that cannot be read or parsed, an `include:` that is no list, or one that names a file
     that is not there, is no regular file, lies outside the add-on's folder (symbolic links
     resolved) or is too large, a remote one or a path with a variable."""
@@ -459,7 +461,7 @@ def _read_compose(addon_path: Path) -> tuple[set[str] | None, str]:
         if info.st_size > _COMPOSE_BYTES:
             return f"{path.name} is larger than {_COMPOSE_BYTES} bytes"
         try:
-            doc = direct_ports.compose_document(real)
+            doc = direct_ports.compose_document(real, as_compose=True)
         except (OSError, UnicodeDecodeError, yaml.YAMLError) as exc:
             return f"{path.name}: {(str(exc).splitlines() or [type(exc).__name__])[0]}"
         if not isinstance(doc, dict):

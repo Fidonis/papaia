@@ -170,8 +170,8 @@ core service or of another module. (Requests of the core's own `pki.yaml` files 
 this: they ship with the release.)
 
 Of an add-on's compose file, `docker-compose.yml`, the services are read as the core reads
-the compose files of add-ons everywhere (the merge tags `!reset` and `!override` are read as
-their values), with the files its `include:` names. Only regular files inside the add-on's
+the compose files of add-ons everywhere (`!override` is read as its value; a key under `!reset` is not there, as
+Compose reads it, so a service `evil: !reset {}` is no service of the add-on), with the files its `include:` names. Only regular files inside the add-on's
 folder are followed (symbolic links are resolved first, then the place of the file is checked),
 at most 64 files of 1 MiB each and 8 levels deep; a file met twice is read once. `addon install`
 and `addon upgrade` refuse an add-on that asks for certificates when the services cannot be

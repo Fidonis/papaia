@@ -1220,3 +1220,18 @@ def test_a_prefix_of_the_add_ons_name_is_no_name_of_it(module, name):
         compose={"gateway", name},
     )
     assert found[0].dns == (name,)
+
+
+def test_a_service_under_reset_is_no_service_of_the_add_on(install):
+    """Compose drops `evil: !reset {}` (checked with `docker compose config`): the add-on
+    cannot ask for a certificate for that name, and `!override` keeps its value."""
+    folder = _compose(
+        install,
+        "services:\n  api:\n    networks: !reset [inner]\n    environment: !override {A: b}\n"
+        "  evil: !reset {}\n  ghost: !reset\n    image: x\n",
+    )
+    assert pki.compose_services(folder) == {"api"}
+    manifest = {"name": "acme", "pki": _block("evil", ["evil"])}
+    _write_yaml(folder / "papaia-app.yaml", manifest)
+    why = _refusal(install, folder, "acme")
+    assert why and "is no service of the add-on's compose file" in why
