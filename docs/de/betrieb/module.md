@@ -303,6 +303,20 @@ papaia-ctl doctor
   papaia-ctl pairing approve --client=flow-console --audience=papaia-data --effects=r
   ```
 
+## Schlüsseldateien der Module
+
+Die öffentlichen Schlüssel seiner Clients legt ein Modul in Dateien seines
+Konfigurationsordners ab (`client_keys`); `papaia-ctl realm sync` und
+`papaia-ctl realm keys apply <modul>` tragen sie im Realm ein. Ist eine Datei unbrauchbar (nicht
+lesbar, keine reguläre Datei, für Gruppe oder andere schreibbar oder ohne gültigen öffentlichen
+Schlüsselsatz), warnt der Lauf mit Client und Grund und verwendet nichts daraus. Der Client gilt
+dann als ohne Schlüssel: Die eingetragenen Schlüssel werden entfernt, er kann sich nicht mehr
+anmelden, und `papaia-ctl realm sync --check` meldet eine Abweichung. Alles Übrige wird
+angewendet. Danach die Datei in Ordnung bringen und `papaia-ctl realm sync` oder
+`papaia-ctl realm keys apply <modul>` ausführen; der zweite Befehl endet mit Fehlerstatus, solange
+eine Datei des Moduls unbrauchbar ist. Für den Server, der Vorlieben liest, gilt der Abschnitt
+[Mein Bereich und das Verbindungsregister](#mein-bereich-und-das-verbindungsregister).
+
 ## Rollen der Person im getauschten Token
 
 Ein Modul mit Token-Tausch, etwa der Arbeitsplatz (`papaia-work`), erreicht einen

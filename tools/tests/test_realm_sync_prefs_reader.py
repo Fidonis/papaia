@@ -563,6 +563,21 @@ def test_keys_apply_has_nothing_to_do_before_the_pairing(tmp_path, connected, ca
     assert connected.by_client_id(PAPERLESS) == reader
 
 
+def test_keys_apply_says_that_the_file_of_a_waiting_reader_is_not_used(
+    tmp_path, connected, capsys
+):
+    config_dir, repo_root = _installation(tmp_path, [])
+    _run(connected, _plan([_me(), _tool_server("paperless", PAPERLESS)]))  # bearer-only
+    reader = copy.deepcopy(connected.by_client_id(PAPERLESS))
+    (config_dir / "addons" / "paperless" / "reader.jwks.json").write_text("not json")
+    assert rs.apply_keys(_tree(), config_dir, repo_root, "paperless") == 1
+    said = capsys.readouterr()
+    assert f"the key file of {PAPERLESS} is not used" in said.err
+    assert "fix it and run 'papaia-ctl realm sync'" in said.err
+    assert "nothing to apply" not in said.out
+    assert connected.by_client_id(PAPERLESS) == reader
+
+
 @pytest.mark.parametrize("cause", ["revoked", "key gone", "key refused"])
 def test_keys_apply_says_when_a_reader_has_to_be_taken_back(tmp_path, connected, capsys, cause):
     config_dir, repo_root = _installation(tmp_path, [] if cause == "revoked" else [PAIRED])
