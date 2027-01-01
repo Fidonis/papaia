@@ -165,7 +165,9 @@ plain `bridge` network that is `internal` and has `gateway_mode_ipv4: isolated` 
 newer; an older engine, or one that cannot be asked, creates the network without the option,
 so the host keeps an address on it, and a warning says so), labelled
 `de.fidonis.papaia.link: <module>:<add-on>`; the
-module's override is an optional offer override (`docker-compose.<module>-offer-<add-on>.override.yml`).
+module's override is a file of its own, optional like a docking
+(`docker-compose.<module>-linked-<add-on>.override.yml`), so a missing link network never takes
+a docking of the module onto the same add-on down with it.
 The service must serve `https` under a name its `pki:` certificate covers, and its name must
 be no name of another server of the module or the core. Without an active grant neither file
 is written; `start` disconnects a running container from a link network no override names any

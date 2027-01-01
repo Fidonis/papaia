@@ -62,6 +62,9 @@ entries:
       the core creates an internal network for the pair at the next `papaia-ctl start`, with
       two members: the module's component and the add-on's service, provided it serves https
       under a name its certificate covers. Nothing is shared with the module's other
-      components. Without a grant nothing changes. An add-on's `pki:` request may name only
+      components. The Docker host has no address on it from Docker Engine 28.0; an older engine
+      gets the network without that option and a warning. On a distributed installation the link
+      is made only when both are on the same node. Without a grant nothing changes. An add-on's
+      `pki:` request may name only
       services of its compose file that no core or other module service carries, and DNS names
       of its own; another name is refused at `addon install`.

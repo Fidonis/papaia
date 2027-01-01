@@ -22,6 +22,7 @@ from tests.test_addon_names import REAL_REPO, _args, _hash, world  # noqa: F401
 from tests.test_service_accounts import _account, _flow
 
 AUDIENCE = "mcp-paperless"
+OFFER = "${PAPAIA_PROJECT:-papaia}-paperless-pn"
 PERSONS = {"requested_by": "host:anna", "confirmed_by": "host:bert"}
 SHARED = "papaia-papaia-flow-p-link"
 LINK = gen_override.resolve_app_network(
@@ -84,12 +85,23 @@ def _grant(config_dir: Path, state: str = "confirmed", effects=("r",)) -> None:
     path.chmod(0o600)
 
 
-def _world(tmp_path: Path, *, served: dict | None = None, service: str = "mcp", **grant) -> Path:
+def _world(tmp_path: Path, *, served: dict | None = None, service: str = "mcp",
+           dock: list[str] | None = None, **grant) -> Path:
+    """`dock`: services of the module that also dock onto a network the add-on offers (`OFFER`),
+    through a `join_addons` entry, next to the link the grant creates."""
+    flow = _flow_manifest()
+    paperless = {"services": {service: {}, "db": {}}}
+    if dock is not None:
+        flow["requires"] = {"addon_api": [22]}
+        flow["networks"] = {"join_addons": [
+            {"addon": "paperless", "services": dock, "network": OFFER, "optional": True},
+        ]}
+        paperless = {"services": {service: {"networks": ["pn"]}, "db": {}},
+                     "networks": {"pn": {"name": OFFER, "internal": True}}}
     config_dir, _ = _install(
-        tmp_path, _flow_manifest(), served or _served_manifest(dns=[service], service=service)
+        tmp_path, flow, served or _served_manifest(dns=[service], service=service)
     )
-    for name, compose in (("papaia-flow", FLOW_COMPOSE),
-                          ("paperless", {"services": {service: {}, "db": {}}})):
+    for name, compose in (("papaia-flow", FLOW_COMPOSE), ("paperless", paperless)):
         (tmp_path / "addons-src" / name / "docker-compose.yml").write_text(yaml.safe_dump(compose))
     if grant.get("state") != "none":
         _grant(config_dir, **grant)
@@ -100,7 +112,7 @@ def _generate(config_dir: Path) -> tuple[Path, Path]:
     """(the add-on's link override, the module's offer override for it)"""
     gen_override.generate_addon_join_overrides(config_dir, REAL_REPO)
     return (gen_override.link_override_path(config_dir, "paperless", "papaia-flow"),
-            gen_override.offer_override_path(config_dir, "papaia-flow", "paperless"))
+            gen_override.linked_override_path(config_dir, "papaia-flow", "paperless"))
 
 
 def test_an_active_grant_creates_a_network_of_two_members(tmp_path, capsys):
@@ -308,12 +320,14 @@ def test_removing_the_links_of_an_add_on_touches_no_other_add_on(tmp_path):
         folder / "docker-compose.acme-link-papaia-flow.override.yml",
         folder / "docker-compose.acme-offer-other.override.yml",
     ]
-    module_link = folder / "docker-compose.papaia-flow-offer-acme.override.yml"
+    module_link = folder / "docker-compose.papaia-flow-linked-acme.override.yml"
     module_link.write_text(_generated({"networks": {"papaia-link-x": {"external": True}}}))
     kept = [
         folder / "docker-compose.other-offer-papaia-flow.override.yml",
         folder / "docker-compose.other-offer-acme.override.yml",  # a manifest's own join
         folder / "docker-compose.other-ssl-cert.override.yml",
+        # The module's docking onto the add-on is its manifest's own, not the link's.
+        folder / "docker-compose.papaia-flow-offer-acme.override.yml",
     ]
     for path in own[:1]:
         path.write_text(_generated({"networks": {"plain": {"external": True}}}))
@@ -471,6 +485,30 @@ def test_two_ends_on_one_node_of_a_distributed_installation_are_linked(tmp_path)
     assert addon_side.is_file() and module_side.is_file()
 
 
+# ── the module's side is a file of its own ──────────────────────────────────
+
+
+def test_the_link_is_not_in_the_offer_override_of_the_module(tmp_path):
+    """The offer of a `join_addons` entry onto the add-on is a file of its own; the link is in
+    another. An entry that lists the link component is no error."""
+    config_dir = _world(tmp_path, dock=["provider-link", "flow-engine"])
+    gen_override.generate_addon_join_overrides(config_dir, REAL_REPO)
+    offer = gen_override.offer_override_path(config_dir, "papaia-flow", "paperless")
+    linked = gen_override.linked_override_path(config_dir, "papaia-flow", "paperless")
+    assert LINK not in offer.read_text() and LINK in linked.read_text()
+    assert "provider-link" in yaml.safe_load(offer.read_text())["services"]
+
+
+def test_a_missing_link_network_leaves_out_the_link_file_only(tmp_path, monkeypatch):
+    config_dir = _world(tmp_path, dock=["flow-engine"])
+    gen_override.generate_addon_join_overrides(config_dir, REAL_REPO)
+    offer = gen_override.offer_override_path(config_dir, "papaia-flow", "paperless")
+    linked = gen_override.linked_override_path(config_dir, "papaia-flow", "paperless")
+    monkeypatch.setattr(gen_override, "network_exists", lambda net: net != LINK)
+    usable = gen_override.usable_addon_override_files(config_dir, "papaia-flow")
+    assert offer in usable and linked not in usable
+
+
 # ── only the files the core wrote are the core's to delete ──────────────────
 
 
@@ -480,9 +518,11 @@ def test_an_operator_file_named_like_a_link_override_stays(tmp_path):
     folder.mkdir(parents=True, exist_ok=True)
     mine = folder / "docker-compose.paperless-link-notes.override.yml"
     mine.write_text("services:\n  mcp:\n    labels: [a=b]\n")
+    module_mine = folder / "docker-compose.papaia-flow-linked-notes.override.yml"
+    module_mine.write_text("services: {}\n")
     _generate(config_dir)
-    assert mine.is_file()
+    assert mine.is_file() and module_mine.is_file()
     _grant(config_dir, state="revoked")
     _generate(config_dir)
-    assert mine.is_file()
+    assert mine.is_file() and module_mine.is_file()
     assert not gen_override.link_override_path(config_dir, "paperless", "papaia-flow").exists()

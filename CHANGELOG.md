@@ -35,8 +35,10 @@ based on merged pull requests; this file mirrors the published releases.
   account of a module that calls services from a component of its own to an audience of an
   installed add-on is active, the core creates an internal network with two members for the
   pair: the module's component and the add-on's service, if it serves `https` under a name its
-  certificate covers. Without an active grant nothing is attached, and `start` takes a running
-  container off a network no override names any more. An add-on's `pki:` request may now name
+  certificate covers. The Docker host has no address on it from Docker Engine 28.0; an older
+  engine gets the network without that option and a warning. On a distributed installation the
+  link is made only when both ends are on the same node. Without an active grant nothing is
+  attached, and `start` takes a running container off a network no override names any more. An add-on's `pki:` request may now name
   only services of its compose file that no core or other module service carries, and DNS
   names of its own.
 - **Service grants: the operator lets a service account reach an audience another module

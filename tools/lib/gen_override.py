@@ -668,6 +668,30 @@ def link_override_path(config_dir: Path, y: str, x: str) -> Path:
     )
 
 
+# The module's side of a link is a file of its own, apart from its `networks.join_addons`
+# offers: while the link network is missing (the add-on is stopped) only this file is left
+# out at a start, never a docking the module has onto the same add-on.
+_LINKED_TAG = "-linked-"
+
+
+def linked_override_path(config_dir: Path, x: str, y: str) -> Path:
+    """The override of module `x` that puts its component on the network of its link to
+    add-on `y`."""
+    return (
+        config_dir / deployment.ADDON_OVERRIDES
+        / f"docker-compose.{x}{_LINKED_TAG}{y}.override.yml"
+    )
+
+
+def linked_target(path: Path, x: str) -> str | None:
+    """The add-on a link override of module `x` leads to, None for any other file."""
+    prefix = f"docker-compose.{x}{_LINKED_TAG}"
+    suffix = ".override.yml"
+    if path.name.startswith(prefix) and path.name.endswith(suffix):
+        return path.name[len(prefix):-len(suffix)] or None
+    return None
+
+
 def _is_generated_file(path: Path) -> bool:
     """Whether the core wrote `path` (it starts with the marker); an operator's file of a
     similar name is never ours to delete."""
@@ -905,33 +929,24 @@ def _link_prefix(config_dir: Path) -> str:
     return resolve_app_network("${PAPAIA_PROJECT:-papaia}-link-", config_dir)
 
 
-def _is_link_offer(path: Path, config_dir: Path) -> bool:
-    """Whether an offer override of a module is the one of a service-grant link (its only
-    network is a link network), not a `networks.join_addons` entry."""
-    try:
-        doc = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
-    except (OSError, yaml.YAMLError):
-        return False
-    nets = list(doc.get("networks") or {})
-    return bool(nets) and all(str(n).startswith(_link_prefix(config_dir)) for n in nets)
-
-
 def remove_link_overrides(config_dir: Path, name: str, deployed: dict) -> list[Path]:
     """Remove every file of the links of add-on `name`: its own offer and link overrides, and
     the overrides other add-ons (the modules) have for a link to it. Exactly the files
-    `name` owns or that were written for it: another add-on's files stay. Returns the
-    files of other add-ons that were removed."""
+    `name` owns or that were written for it and that the core generated: another add-on's
+    files and an operator's own stay. Returns the files of other add-ons that were removed."""
     foreign: list[Path] = []
     for path in deployment.addon_override_files(config_dir, name, deployed):
-        if offer_target(path, name) is not None or (
-            link_target(path, name) is not None and _is_generated_file(path)
-        ):
+        if offer_target(path, name) is not None:
+            path.unlink(missing_ok=True)
+        elif (
+            link_target(path, name) is not None or linked_target(path, name) is not None
+        ) and _is_generated_file(path):
             path.unlink(missing_ok=True)
     for other in (a.get("name") for a in deployed.get("addons") or []):
         if not isinstance(other, str) or other == name:
             continue
-        path = offer_override_path(config_dir, other, name)
-        if path.is_file() and _is_link_offer(path, config_dir):
+        path = linked_override_path(config_dir, other, name)
+        if path.is_file() and _is_generated_file(path):
             path.unlink(missing_ok=True)
             foreign.append(path)
     return foreign
@@ -1099,6 +1114,39 @@ def _write_link_overrides(
                 f"NOTE: add-on '{name}': {link.service} joins a network of its own with"
                 f" {link.component} of '{target}' ({link.network}) because of a service grant;"
                 f" it joins at its next start ('papaia-ctl addon start {name}')",
+                file=sys.stderr,
+            )
+        common.atomic_write(out, common.generated_override_text(body))
+
+
+def _write_linked_overrides(
+    name: str, path: Path, links: Collection[ServiceLink], config_dir: Path, deployed: dict
+) -> None:
+    """The overrides of module `name` that put its component on the network of each of its
+    links (`docker-compose.<name>-linked-<add-on>.override.yml`); every other such file the
+    core wrote for `name` is removed. The file is optional, as a docking onto a module that
+    may be absent: while the network does not exist a start leaves out this file alone, and
+    no `networks.join_addons` offer of the module is in it."""
+    wanted = {link.addon: link for link in links}
+    for existing in deployment.addon_override_files(config_dir, name, deployed):
+        target = linked_target(existing, name)
+        if target is not None and target not in wanted and _is_generated_file(existing):
+            existing.unlink(missing_ok=True)
+    for target, link in wanted.items():
+        networks = _service_network_map(path, link.component)
+        networks[link.network] = {}
+        body = {
+            DOCKING_KEY: DOCKING_OPTIONAL,
+            "services": {link.component: {"networks": networks}},
+            "networks": {link.network: {"external": True}},
+        }
+        out = linked_override_path(config_dir, name, target)
+        if not out.is_file():
+            print(
+                f"NOTE: '{name}': {link.component} joins the network of its link to"
+                f" '{target}' ({link.network}), which has {link.service} of '{target}' as its"
+                f" other member, because of a service grant. It joins at its next start"
+                f" ('papaia-ctl start')",
                 file=sys.stderr,
             )
         common.atomic_write(out, common.generated_override_text(body))
@@ -1427,9 +1475,9 @@ def generate_addon_join_overrides(
             common.atomic_write(
                 out_path, common.generated_override_text(override)
             )
-        _write_offer_overrides(
-            name, path, joins, manifests, active, config_dir, deployed,
-            [link for link in links if link.target == name],
+        _write_offer_overrides(name, path, joins, manifests, active, config_dir, deployed)
+        _write_linked_overrides(
+            name, path, [link for link in links if link.target == name], config_dir, deployed
         )
         _write_link_overrides(name, path, links, config_dir, deployed)
     # The direct route of `mcp-mssql` to the SQL source (lib/sql_uplink.py), also an
@@ -1531,7 +1579,6 @@ def _write_offer_overrides(
     active: set,
     config_dir: Path,
     deployed: dict,
-    links: Collection[ServiceLink] = (),
 ) -> None:
     """One offer override per target for the entries of `name` with `network` (addon_api
     17); every other offer override of `name` is removed. An entry is skipped, with a
@@ -1598,18 +1645,6 @@ def _write_offer_overrides(
             if network not in current:
                 current.append(network)
         body["networks"][network] = {"external": True}
-    # The component of this module that a service grant links to an add-on's service
-    # (service_links): it joins the network created for the pair, besides its own, and only
-    # while the grant stays active.
-    announce: dict[str, ServiceLink] = {}
-    for link in links:
-        body = bodies.setdefault(link.addon, {"services": {}, "networks": {}})
-        networks = body["services"].setdefault(
-            link.component, {"networks": _service_network_map(path, link.component)}
-        )["networks"]
-        networks[link.network] = {}
-        body["networks"][link.network] = {"external": True}
-        announce[link.addon] = link
     for existing in deployment.addon_override_files(config_dir, name, deployed):
         target = offer_target(existing, name)
         if target is not None and target not in bodies:
@@ -1618,17 +1653,8 @@ def _write_offer_overrides(
         out = offer_override_path(config_dir, name, target)
         # Optional only while every entry onto this target is: a required join keeps its
         # warnings.
-        if target in announce and not out.is_file():
-            link = announce[target]
-            print(
-                f"NOTE: '{name}': {link.component} joins the network of its link to"
-                f" '{target}' ({link.network}), which has {link.service} of '{target}' as its"
-                f" other member, because of a service grant. It joins at its next start"
-                f" ('papaia-ctl start')",
-                file=sys.stderr,
-            )
         if target not in required:
-            if not out.is_file() and target not in announce:
+            if not out.is_file():
                 print(
                     f"NOTE: addon '{name}' docks onto"
                     f" {', '.join(repr(n) for n in body['networks'])} of '{target}'; it joins"
@@ -1656,7 +1682,7 @@ def usable_addon_override_files(config_dir: Path, name: str) -> list[Path]:
     without the join instead of failing; the next start after the target picks it up."""
     usable: list[Path] = []
     for path in deployment.addon_override_files(config_dir, name):
-        target = offer_target(path, name)
+        target = offer_target(path, name) or linked_target(path, name)
         if target is not None:
             missing = [net for net in external_networks(path) if not network_exists(net)]
             if missing and is_optional_docking(path):
@@ -1703,7 +1729,7 @@ def late_joins(
     run = run or status.run_command
     wanted: dict[tuple[str, str], str] = {}
     for path in deployment.addon_override_files(config_dir, name):
-        target = offer_target(path, name)
+        target = offer_target(path, name) or linked_target(path, name)
         if target is None:
             continue
         doc = yaml.safe_load(path.read_text(encoding="utf-8")) or {}

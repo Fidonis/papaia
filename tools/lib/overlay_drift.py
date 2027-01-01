@@ -669,7 +669,7 @@ def legacy_generated(
         # the link overrides of an add-on's service grant (ADR 0061).
         # `<add-on><tag><target>` with an add-on the installation knows, and not the name of a
         # registered add-on itself: an add-on called `foo-link-bar` is not a link of `foo`.
-        for tag in ("-offer-", "-link-"):
+        for tag in ("-offer-", "-link-", "-linked-"):
             if tag not in middle:
                 continue
             if names is None:

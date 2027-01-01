@@ -61,10 +61,13 @@ audience.
   add-on starts, and a warning says the host keeps an address) and puts Y's service on it besides the networks it
   has. The core's subnet pool gives it a block like any network an add-on's project creates
   (`PAPAIA_SUBNET_POOL`), so it cannot meet the fixed addresses of the module.
-- X's override (`docker-compose.<X>-offer-<Y>.override.yml`, the offer override of ADR 0027,
-  optional as of generation 22) puts X's component on it as an external network, with its
-  own networks and addresses repeated. While the network does not exist yet the override is
-  left out quietly, and the next `start` recreates a running service that lacks it.
+- X's override (`docker-compose.<X>-linked-<Y>.override.yml`, a file of its own, optional as
+  the docking of generation 22) puts X's component on it as an external network, with its
+  own networks and addresses repeated. It is not the offer override of ADR 0027 (`-offer-`),
+  which holds X's `networks.join_addons` entries onto Y and nothing of the link: while the
+  network does not exist yet only this file is left out, quietly, and a docking of X onto Y
+  stays; an entry that lists the component is no conflict. The next `start` recreates a
+  running service that lacks the network.
 - The component of a module is named in the code next to the table of its paired core
   servers (`LINK_COMPONENTS`), because the module declares it in no manifest. A manifest key
   would need a contract generation and a kit schema change.
@@ -135,8 +138,9 @@ answers to the service name on this network.
 - **Negative**: one network and two override files for each linked pair; the list of modules
   with a component lives in code; the disconnect at `start` is the only way to leave a network
   without recreating the container.
-- **Neutral**: an offer override of a module is now also written without a
-  `networks.join_addons` entry, from a grant.
+- **Neutral**: the module gets a link override from a grant without any
+  `networks.join_addons` entry; the core deletes only link files that carry the marker of a
+  generated override, and an operator's file of a similar name stays.
 
 ## Alternatives considered
 
