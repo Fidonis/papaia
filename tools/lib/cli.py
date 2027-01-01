@@ -3766,10 +3766,12 @@ def cmd_erasure_probe(args: argparse.Namespace) -> int:
         entry, _warnings = backup.resolve_restore_point(backup_dir, args.restore_point)
         manifest = backup.read_manifest(backup.snapshot_path(backup_dir, entry))
         correlation_id = module_actions.env_correlation()
+        # The index entry stands in for a manifest that names no creation time.
+        manifest["created_at"] = manifest.get("created_at") or entry.get("created_at")
         result = host_restore.erasure_probe(
             config_dir, Path(args.repo_root), backup_dir,
             restore_point=str(entry.get("id")),
-            created_at=str(manifest.get("created_at") or entry.get("created_at") or ""),
+            manifest=manifest,
             correlation_id=correlation_id,
             addons=_addon_list(args.addons),
         )
