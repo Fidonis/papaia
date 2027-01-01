@@ -906,6 +906,9 @@ cmd_addon_start() {
     # The add-on's certificates from its `pki:` request, before it starts; the module CA
     # of Mein Bereich follows them.
     py_cli pki-issue || exit 2
+    # A service whose key belongs to another user restarts without end; only root can hand
+    # the files over (lib/service_files.py). Refuse here, naming the command, as `start` does.
+    py_cli service-files-check --addon="$addon_name" || exit 2
     local addon_path
     addon_path="$(_addon_path "$addon_name")"
     _verify_addon_images addon-start "$insecure_images" "$addon_name" "$addon_path"

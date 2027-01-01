@@ -252,6 +252,28 @@ def test_the_command_names_the_one_step_that_needs_root(
     assert "nothing was started" in err
 
 
+def test_an_add_on_is_refused_for_its_own_files_only(install, linux_operator, capsys):
+    test_pki._issue(install)
+    config, repo = install["config"], install["repo"]
+    folder = audit.audit_dir(config) / "clients" / "papaia-work"
+    folder.mkdir(parents=True)
+    (folder / "client.key").write_text("key\n")
+    (folder / "client.key").chmod(0o600)
+
+    found = service_files.unreadable(config, repo, ["lifecycle", "work"], "studio")
+
+    assert any(GATEWAY in line for line in found)
+    assert all(line.startswith("certificate studio/") for line in found)
+    assert service_files.unreadable(config, repo, ["lifecycle", "work"], "other") == []
+
+    args = ["--repo-root", str(repo), "--config-dir", str(config), "service-files-check"]
+    assert cli.main([*args, "--addon=other"]) == 0
+    assert cli.main([*args, "--addon=studio"]) == 3
+    err = capsys.readouterr().err
+    assert "add-on studio was not started" in err and "nothing was started" not in err
+    assert f"pki renew --config-dir={config}" in err
+
+
 def test_what_root_owns_goes_back_to_the_owner_of_the_configuration(tmp_path, monkeypatch):
     config = tmp_path / "config"
     for folder in ("pki/ca", "pki/core/kept", "outside"):
@@ -302,6 +324,47 @@ def test_a_refused_check_ends_start_before_anything_runs(tmp_path):
     calls = log.read_text().splitlines()
     assert calls[-1] == "service-files-check --profiles=work"
     assert not any(c.startswith("cluster-start") for c in calls)
+
+
+_ADDON_START = """
+set -euo pipefail
+DEFAULT_CONFIG_DIR=/nonexistent
+source "@ADDON@"
+info() { :; }
+success() { :; }
+error() { echo "$*" >&2; }
+_require_setup_done() { :; }
+_require_no_pending_post_restore() { :; }
+_addon_path() { echo /nonexistent; }
+_egress_attach() { :; }
+_docker_gate_refresh() { :; }
+_addon_connect_core() { :; }
+_me_web_reload_module_ca() { :; }
+_verify_addon_images() { echo verify-images >> "@LOG@"; }
+_addon_compose_up() { echo "up $1" >> "@LOG@"; }
+py_cli() { echo "$*" >> "@LOG@"; [ "$1" != service-files-check ] || return @RC@; }
+cmd_addon_start papaia-flow
+"""
+
+
+@pytest.mark.skipif(BASH is None or platform.system() == "Windows", reason="needs bash")
+@pytest.mark.parametrize(("refused", "code", "after"),
+                         [(3, 2, []), (0, 0, ["verify-images", "up papaia-flow"])])  # fmt: skip
+def test_addon_start_checks_the_files_before_a_container_starts(tmp_path, refused, code, after):
+    log = tmp_path / "calls.log"
+    script = _ADDON_START.replace("@ADDON@", str(TOOLS / "lib" / "sh" / "addon.sh"))
+    script = script.replace("@LOG@", str(log)).replace("@RC@", str(refused))
+
+    done = subprocess.run([BASH, "-c", script], capture_output=True, text=True, timeout=30,
+                          check=False)  # fmt: skip
+
+    assert done.returncode == code, done.stderr
+    assert log.read_text().splitlines() == [
+        "addon-start --name=papaia-flow",
+        "pki-issue",  # issues the files the check looks at
+        "service-files-check --addon=papaia-flow",
+        *after,
+    ]
 
 
 @pytest.mark.skipif(BASH is None or platform.system() == "Windows", reason="needs bash")
