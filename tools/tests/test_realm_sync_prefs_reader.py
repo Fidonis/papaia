@@ -221,8 +221,35 @@ def test_without_the_profile_of_prefs_the_pairing_is_inactive(key):
 
 def test_the_key_of_a_reader_is_checked_also_without_its_pairing(tmp_path):
     _write(tmp_path, [dict(ec_jwk(), d="AAAA")], "reader.jwks.json")
-    with pytest.raises(rs.RealmSyncError, match="private key member d"):
-        _plan(_modules(tmp_path))
+    plan = _plan(_modules(tmp_path))
+    assert any("private key member d" in w and PAPERLESS in w for w in plan.warnings)
+
+
+# Key files the check refuses, the last two by failing itself.
+BROKEN_KEY_FILES = {
+    "a private key": json.dumps({"keys": [dict(ec_jwk(), d="AAAA")]}),
+    "not json": "not json",
+    "a key type that is a list": '{"keys": [{"kty": []}]}',
+    "nested too deeply": "[" * 60000,
+}
+
+
+@pytest.mark.parametrize("broken", sorted(BROKEN_KEY_FILES))
+@pytest.mark.parametrize("state", ["confirmed", "revoked"])
+def test_a_refused_key_file_of_a_reader_takes_its_exchange_back(key, broken, state):
+    """The sync warns, uses nothing from the file, takes the exchange back and applies the
+    rest."""
+    folder, _ = key
+    realm = FakeRealm()
+    _run(realm, _plan(_modules(folder), PAIRED, CALLER))
+    assert f"aud-{PAPERLESS}" in realm.scope_names("flow-engine", "optional")
+    (folder / "reader.jwks.json").write_text(BROKEN_KEY_FILES[broken], encoding="utf-8")
+    plan = _plan(_modules(folder), *([PAIRED] if state == "confirmed" else []))
+    _assert_not_a_reader(plan)
+    assert any(PAPERLESS in w and "not used" in w for w in plan.warnings)
+    _run(realm, plan)
+    _assert_taken_back(realm)
+    assert not realm.scope_names("flow-engine", "optional") & {f"aud-{PAPERLESS}"}
 
 
 @pytest.mark.parametrize("name", ["papaia-flow", "espocrm"])
@@ -529,9 +556,28 @@ def _installation(tmp_path: Path, pairings) -> tuple[Path, Path]:
 
 def test_keys_apply_has_nothing_to_do_before_the_pairing(tmp_path, connected, capsys):
     config_dir, repo_root = _installation(tmp_path, [])
+    _run(connected, _plan([_me(), _tool_server("paperless", PAPERLESS)]))  # bearer-only
+    reader = copy.deepcopy(connected.by_client_id(PAPERLESS))
     assert rs.apply_keys(_tree(), config_dir, repo_root, "paperless") == 0
     assert "nothing to apply" in capsys.readouterr().out
-    assert connected.writes == []
+    assert connected.by_client_id(PAPERLESS) == reader
+
+
+@pytest.mark.parametrize("cause", ["revoked", "key gone", "key refused"])
+def test_keys_apply_says_when_a_reader_has_to_be_taken_back(tmp_path, connected, capsys, cause):
+    config_dir, repo_root = _installation(tmp_path, [] if cause == "revoked" else [PAIRED])
+    folder = config_dir / "addons" / "paperless"
+    _run(connected, _plan(_modules(folder), PAIRED))
+    reader = copy.deepcopy(connected.by_client_id(PAPERLESS))
+    if cause == "key gone":
+        (folder / "reader.jwks.json").unlink()
+    if cause == "key refused":
+        (folder / "reader.jwks.json").write_text("not json", encoding="utf-8")
+    assert rs.apply_keys(_tree(), config_dir, repo_root, "paperless") == 1
+    said = capsys.readouterr().err
+    assert "still set up to read preferences" in said and "realm sync" in said
+    assert ("not used" in said) == (cause == "key refused")
+    assert connected.by_client_id(PAPERLESS) == reader  # only `realm sync` takes it back
 
 
 def test_keys_apply_rotates_only_a_client_the_sync_has_set_up(tmp_path, connected, capsys):

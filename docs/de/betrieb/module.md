@@ -138,7 +138,9 @@ papaia-ctl start
 
 Wirksam wird die Kopplung, wenn außerdem Mein Bereich (Profil `me`) läuft und das Add-on seinen
 öffentlichen Schlüssel hinterlegt hat (`client_keys`); fehlt etwas, nennt `papaia-ctl realm sync`
-es in einem Hinweis und der Client bleibt ohne Anmeldung. Tauschen kann der Server nur das Token
+es in einem Hinweis und der Client bleibt ohne Anmeldung. Ist die Schlüsseldatei unbrauchbar,
+warnt der Lauf, verwendet nichts daraus und nimmt dem Server das Recht; alles Übrige wird
+angewendet. Tauschen kann der Server nur das Token
 einer Person, das der Chat oder ein mit dem Server gekoppelter Client ausgestellt bekommen hat
 und das den Server als Ziel nennt, und nur in ein Token für `papaia-prefs`.
 `papaia-ctl pairing revoke --client=mcp-paperless --audience=papaia-prefs` nimmt das Recht mit

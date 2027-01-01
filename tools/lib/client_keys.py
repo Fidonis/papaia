@@ -185,7 +185,8 @@ def read_jwks(folder: Path, relative: str, label: str) -> list[dict] | None:
             for part in parts[:-1]:
                 fds.append(os.open(part, flags | os.O_DIRECTORY, dir_fd=fds[-1]))
                 _unsafe(os.fstat(fds[-1]), f"{folder}/{part}")
-            fd = os.open(parts[-1], flags, dir_fd=fds[-1])
+            # O_NONBLOCK: a named pipe is refused below instead of being waited for.
+            fd = os.open(parts[-1], flags | os.O_NONBLOCK, dir_fd=fds[-1])
         except FileNotFoundError:
             return None
         except OSError as exc:

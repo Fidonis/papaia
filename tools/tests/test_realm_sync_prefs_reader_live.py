@@ -381,3 +381,21 @@ def test_revoking_the_pairing_takes_the_exchange_back(installation):
     assert client["bearerOnly"] is True
     assert not client["attributes"].get("jwks.string")
     assert rs.PREFS_READER_MARK not in client["attributes"]
+
+
+def test_a_refused_key_file_takes_the_exchange_back(installation):
+    sync, reader, password = installation
+    sync(CALLER, PAIRED)
+    subject = _for_the_server(password)
+    assert reader.exchange(subject).status == 200
+    key_file = reader.folder / "reader.jwks.json"
+    written = key_file.read_text(encoding="utf-8")
+    key_file.write_text("not json", encoding="utf-8")
+    try:
+        plan = sync(CALLER)
+        assert any(PAPERLESS in w and "not used" in w for w in plan.warnings)
+        answer = reader.exchange(subject)
+        assert answer.status in REFUSED, answer
+        assert _client(PAPERLESS)["bearerOnly"] is True
+    finally:
+        key_file.write_text(written, encoding="utf-8")

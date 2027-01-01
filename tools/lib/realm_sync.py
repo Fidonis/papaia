@@ -1922,10 +1922,10 @@ class Plan:
     # Roles of changed add-ons: a token scope that has one keeps it. Who may see the add-on
     # is in the manifest that is not read, so it is no reason to take a role away.
     held_token_roles: frozenset[str] = frozenset()
-    # The clients the register marks as preferences readers, and the modules that declare
-    # the key of one that is not set up as a reader now (`apply_keys`: nothing to do).
+    # The clients the register marks as preferences readers, and (module, client) for the
+    # declared key of one that is not set up as a reader now (`apply_keys`).
     prefs_readers: frozenset[str] = frozenset()
-    idle_reader_modules: frozenset[str] = frozenset()
+    idle_readers: frozenset[tuple[str, str]] = frozenset()
 
 
 def _resolve_person(value: object, module: Module, label: str) -> str:
@@ -2820,7 +2820,8 @@ def build_plan(
     # Pairs whose client no module declares: a client of the realm template.
     template = {(p.client, p.audience) for p in platform_pairings} | template_pairs
     # Before the pairings: a preferences reader is set up only with its public key.
-    reader_keys = _plan_client_keys(register, modules, clients, notes)
+    refused_keys: list[str] = []
+    reader_keys = _plan_client_keys(register, modules, clients, notes, refused_keys)
     prefs_readers = register.prefs_readers()
     # (client, audience) of the pairings of `pairings.yaml` that are assigned.
     assigned: set[tuple[str, str]] = set()
@@ -3082,7 +3083,8 @@ def build_plan(
             "the confirmed names are planned and its service accounts are left as they are; "
             "install or upgrade it again to confirm what it declares now"
             for name, difference in sorted(drifted.items())
-        ],
+        ]
+        + refused_keys,
         held_accounts=frozenset(row.name for row in held if row.kind == "service-account"),
         held_declared=frozenset(
             (name, _owner_value(module.name))
@@ -3105,8 +3107,8 @@ def build_plan(
             )
         ),
         prefs_readers=prefs_readers,
-        idle_reader_modules=frozenset(
-            module_name
+        idle_readers=frozenset(
+            (module_name, client_id)
             for client_id, (module_name, _, _) in reader_keys.items()
             if clients[client_id].kind != PREFS_READER
         ),
@@ -3328,13 +3330,19 @@ def _plan_decision_scopes(
 
 
 def _plan_client_keys(
-    register: Register, modules: list[Module], clients: dict[str, ClientSpec], notes: list[str]
+    register: Register,
+    modules: list[Module],
+    clients: dict[str, ClientSpec],
+    notes: list[str],
+    warnings: list[str],
 ) -> dict[str, tuple[str, str, list[dict] | None]]:
     """`client_keys[]`: only clients the module owns and the sync manages, which
     authenticate (not public, not bearer-only, not a service account); the key file is
     read and checked here, before any write. A preferences reader (ADR 0046) is
     bearer-only until its pairing is approved: its declaration is checked like the others
-    and returned, client -> (module, key file, public keys or None without the file)."""
+    and returned, client -> (module, key file, public keys or None without a usable file).
+    A refused key file of a reader is a warning and counts as no key: the reader loses its
+    exchange, and the run applies the rest."""
     readers: dict[str, tuple[str, str, list[dict] | None]] = {}
     for module in modules:
         if module.client_keys is None:
@@ -3373,13 +3381,24 @@ def _plan_client_keys(
                 raise RealmSyncError(
                     f"{label}: client_keys: {decl.client} is bearer-only and never signs in"
                 )
-            keys = None
+            keys, refused = None, False
             if module.folder is not None:
                 try:
                     keys = ck.read_jwks(module.folder, decl.jwks_file, f"{label}, {decl.client}")
-                except ck.ClientKeyError as exc:
-                    raise RealmSyncError(str(exc)) from None
-            if keys is None:
+                except Exception as exc:
+                    # Whatever the file holds: for a reader it must not stop the run.
+                    reason = (
+                        str(exc)
+                        if isinstance(exc, ck.ClientKeyError)
+                        else f"{label}, {decl.client}: {decl.jwks_file} cannot be read"
+                    )
+                    if not entry.prefs_reader:
+                        if isinstance(exc, ck.ClientKeyError):
+                            raise RealmSyncError(reason) from None
+                        raise
+                    refused = True
+                    warnings.append(f"{reason}; the file is not used")
+            if keys is None and not refused:
                 notes.append(
                     f"{label}: no key file {decl.jwks_file} for {decl.client}; it cannot sign "
                     "in until the module writes its public keys there"
@@ -6760,8 +6779,9 @@ def write_report_inputs(call, tree: dict, config_dir: Path, repo_root: Path) -> 
 def apply_keys(tree: dict, config_dir: Path, repo_root: Path, module: str) -> int:
     """`papaia-ctl realm keys apply <module>`: register the current key files of the
     module's declared `client_keys` without a full sync. Every declaration is checked
-    as for `realm sync` first. 0: applied (or nothing to do), 1: Keycloak not reachable
-    or a client not created yet, 2: refused (nothing changed)."""
+    as for `realm sync` first. 0: applied (or nothing to do), 1: Keycloak not reachable,
+    a client not created yet, or a preferences reader still set up that is no longer
+    allowed, 2: refused (nothing changed)."""
     root = tree.get("", {})
     if root.get("AUTH_PROVIDER", "internal_keycloak") != "internal_keycloak":
         print("Client keys skipped: AUTH_PROVIDER is not internal_keycloak.", flush=True)
@@ -6781,18 +6801,15 @@ def apply_keys(tree: dict, config_dir: Path, repo_root: Path, module: str) -> in
     except RealmSyncError as exc:
         print(f"Client keys refused: {exc}. Nothing was changed.", file=sys.stderr, flush=True)
         return 2
+    for warning in plan.warnings:
+        print(f"WARNING: {warning}", file=sys.stderr, flush=True)
     specs = [
         s for _, s in sorted(plan.clients.items()) if s.key_file is not None and s.owner == module
     ]
-    if not specs and module in plan.idle_reader_modules:
-        # A preferences reader without its pairing stays bearer-only (ADR 0046).
-        print(
-            f"Client keys of {module}: nothing to apply before its pairing with "
-            f"{PREFS_AUDIENCE} is approved and 'papaia-ctl realm sync' has run.",
-            flush=True,
-        )
-        return 0
-    if not specs:
+    # Declared keys of preferences readers the plan does not set up: such a client stays
+    # bearer-only (ADR 0046). One the identity provider still has set up needs a full sync.
+    idle = sorted(client_id for name, client_id in plan.idle_readers if name == module)
+    if not specs and not idle:
         print(
             f"Client keys refused: {module} is not installed or declares no client_keys.",
             file=sys.stderr,
@@ -6858,6 +6875,29 @@ def apply_keys(tree: dict, config_dir: Path, repo_root: Path, module: str) -> in
         path = urllib.parse.urlsplit(exc.url or "").path
         print(f"Client keys failed: HTTP {exc.code} on {path}", file=sys.stderr, flush=True)
         return 1
+    stale = [
+        client_id
+        for client_id in idle
+        if ((clients.get(client_id) or {}).get("attributes") or {}).get(PREFS_READER_MARK)
+        == "true"
+    ]
+    for client_id in stale:
+        print(
+            f"Client keys incomplete: {client_id} is still set up to read preferences, which "
+            "its pairing, key file or profile no longer allows; run 'papaia-ctl realm sync' "
+            "to take it back.",
+            file=sys.stderr,
+            flush=True,
+        )
+    if stale:
+        return 1
+    if not specs:
+        print(
+            f"Client keys of {module}: nothing to apply before its pairing with "
+            f"{PREFS_AUDIENCE} is approved and 'papaia-ctl realm sync' has run.",
+            flush=True,
+        )
+        return 0
     print(
         f"Client keys of {module} applied: {len(reconciler.changes)} change(s).", flush=True
     )
