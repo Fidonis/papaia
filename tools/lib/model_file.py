@@ -202,14 +202,15 @@ def models(config_dir: Path) -> list[dict]:
                 **model_prices.litellm_params(price),
             },
         }
-        info = {} if mode is None else {"mode": mode}
+        info: dict = {model_routes.FILE_KEY: True}
+        if mode is not None:
+            info["mode"] = mode
         for field, target in (("class", model_routes.CLASS_KEY),
                               ("features", model_routes.FEATURES_KEY),
                               ("context", model_routes.CONTEXT_KEY)):
             if field in item:
                 info[target] = item[field]  # checked with every entry (model_routes.apply)
-        if info:
-            entry["model_info"] = info
+        entry["model_info"] = info
         entries.append(entry)
     _unique(MODELS_FILE, [e["model_name"] for e in entries])
     return entries

@@ -75,6 +75,7 @@ See [`0000-template.md`](./0000-template.md).
 | [0054](./0054-let-the-operator-set-exact-egress-hosts-inside-a-frame-the-add-on-declares.md) | Let the operator set exact egress hosts inside a frame the add-on declares | Proposed | 2026-12-29 |
 | [0055](./0055-make-the-connection-registry-a-source-of-the-egress-proxy.md) | Make the connection registry a source of the egress proxy | Proposed | 2026-12-29 |
 | [0056](./0056-change-models-in-papaia-manager-and-keep-agentgateways-ui-read-only.md) | Change models in papaia-manager behind a role of its own, and keep agentgateway's UI read-only | Proposed | 2026-12-31 |
+| [0057](./0057-move-an-installation-to-agentgateway-at-its-upgrade-when-nothing-stays-behind.md) | Move an installation to agentgateway at its upgrade when nothing stays behind | Proposed | 2026-12-31 |
 | [0058](./0058-apply-the-erasure-journal-of-the-search-server-from-the-host.md) | Apply the erasure journal of the search server from the host | Proposed | 2026-12-31 |
 
 ## Reserved numbers

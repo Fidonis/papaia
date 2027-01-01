@@ -768,6 +768,7 @@ py_cli() {
     esac
     _harness_py_cli "$@"
 }
+_upgrade_move_gateway() { echo "move-gateway $1"; }
 _upgrade_module_stages 1.9.0 1.10.0 R0 "" 0 0
 """
 
@@ -792,8 +793,11 @@ def test_the_stages_wait_for_open_actions(tmp_path, data, finish):
         assert calls.index("py_cli change-verify --before-stage=finish") \
             < calls.index("py_cli upgrade-stage finish") \
             < calls.index("py_cli change-verify --after-finish")
+        # The gateway moves once the upgrade is complete (ADR 0057).
+        assert calls.index("py_cli upgrade-stage finish") < calls.index("move-gateway 1.9.0")
     if data or finish:
         assert "awaiting the required action" in done.stderr
+        assert "move-gateway 1.9.0" not in calls
         assert "papaia-ctl upgrade --resume" in done.stderr
 
 

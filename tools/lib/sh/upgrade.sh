@@ -1506,6 +1506,7 @@ _upgrade_module_stages() {
     # The standard the operator's overlay and override files are compared with from now on.
     if declare -F _overlay_baseline_write >/dev/null; then _overlay_baseline_write; fi
     success "upgrade complete: $from → $target; the write lock is off."
+    _upgrade_move_gateway "$from" "$force" "$insecure_images"
     if [ "$_UPGRADE_ADDONS_DOWN" -eq 1 ]; then
         warn "Not every add-on started on $target (see the start above): start them with"
         warn "'papaia-ctl addon start <name>' once the cause is fixed."
@@ -1516,6 +1517,103 @@ _upgrade_module_stages() {
     _upgrade_pairings_report
     # With ALERT_MAIL_TO set: how to start the timer that runs the checks (lib/sh/checks.sh).
     if declare -F _checks_timer_offer >/dev/null; then _checks_timer_offer; fi
+    # The upgrade is complete; a move that did not end well still ends the run with its status.
+    [ "${_UPGRADE_MOVE_STATUS:-0}" -eq 0 ] || return "$_UPGRADE_MOVE_STATUS"
+}
+
+# The model gateway of an installation from 1.16 moves to agentgateway once its upgrade is
+# complete and LiteLLM answers (ADR 0057): at once when it leaves nothing behind, else on a
+# yes. What stops it is named and LiteLLM keeps serving.
+# Every step runs in a subshell with an errexit of its own: in a condition bash ignores
+# `set -e`, and a step that fails inside `cmd_setup` or `cmd_start` would go on.
+# $1 = version upgraded from, $2 = force flag, $3 = 1 for --insecure-images
+_upgrade_move_gateway() {
+    local from="$1" force="${2:-0}" insecure_images="${3:-0}" options rc=0
+    _UPGRADE_MOVE_STATUS=0
+    local -a ask=()
+    if is_tty && [ -t 2 ]; then ask+=(--ask); fi
+    options="$(py_cli model-gateway-move --from="$from" ${ask[@]+"${ask[@]}"} | tr -d '\r')" || rc=$?
+    if [ "$rc" -ne 0 ]; then
+        [ "$rc" -eq 10 ] || warn "The move to agentgateway could not be checked; LiteLLM keeps serving."
+        return 0
+    fi
+    [ -n "$options" ] || return 0
+    local -a move=()
+    mapfile -t move <<< "$options"
+    local -a start_flags=(--addons --config-dir="$CONFIG_DIR")
+    [ "$force" = "1" ] && start_flags+=(--force)
+    [ "$insecure_images" = "1" ] && start_flags+=(--insecure-images)
+    # The settings from before the move: the way back takes the profile agentgateway out
+    # again unless it ran already, which `setup --model-gateway=litellm` does not.
+    local before started
+    before="$(mktemp)"
+    started="$before.started" # `start` makes it once the containers are up
+    cat "$CONFIG_DIR/.env" > "$before"
+    info "Moving the model gateway to agentgateway..."
+    set +e
+    ( set -e; cmd_setup -y ${move[@]+"${move[@]}"} --config-dir="$CONFIG_DIR" )
+    rc=$?
+    set -e
+    if [ "$rc" -ne 0 ]; then
+        # A `setup` that got past its checks has written more than the root .env: the
+        # rest is made again from the settings from before.
+        if [ "$(cat "$before")" != "$(cat "$CONFIG_DIR/.env")" ]; then
+            cat "$before" > "$CONFIG_DIR/.env"
+            set +e
+            ( set -e; cmd_setup -y --model-gateway=litellm --config-dir="$CONFIG_DIR" )
+            rc=$?
+            set -e
+            if [ "$rc" -ne 0 ]; then
+                _UPGRADE_MOVE_STATUS=1
+                error "Run 'papaia-ctl setup --model-gateway=litellm' before the next start."
+            fi
+        fi
+        rm -f "$before"
+        warn "The installation was not moved (see above); LiteLLM keeps serving."
+        return 0
+    fi
+    set +e
+    ( set -e; export PAPAIA_STARTED_MARKER="$started"; cmd_start ${start_flags[@]+"${start_flags[@]}"} )
+    rc=$?
+    set -e
+    # Status 4: the core runs and only add-ons did not start, which `start` named.
+    if [ "$rc" -eq 0 ] || [ "$rc" -eq 4 ]; then
+        rm -f "$before" "$started"
+        success "agentgateway serves the models. Back: papaia-ctl setup --model-gateway=litellm, then start."
+        return 0
+    fi
+    # The containers run: a step that failed after that is no reason to undo the move.
+    if [ -e "$started" ]; then
+        rm -f "$before" "$started"
+        _UPGRADE_MOVE_STATUS=3
+        error "The installation runs on agentgateway, but 'start' did not complete (see above)."
+        error "Fix the cause and run: papaia-ctl start --addons. Back to LiteLLM:"
+        error "papaia-ctl setup --model-gateway=litellm, then papaia-ctl start."
+        return 0
+    fi
+    warn "The stack did not start on agentgateway; going back to LiteLLM."
+    cat "$before" > "$CONFIG_DIR/.env"
+    rm -f "$before"
+    set +e
+    (
+        set -e
+        cmd_setup -y --model-gateway=litellm --config-dir="$CONFIG_DIR"
+        export PAPAIA_STARTED_MARKER="$started"
+        cmd_start ${start_flags[@]+"${start_flags[@]}"}
+    )
+    rc=$?
+    set -e
+    if [ "$rc" -eq 0 ] || [ "$rc" -eq 4 ]; then
+        warn "LiteLLM serves again."
+    elif [ -e "$started" ]; then
+        _UPGRADE_MOVE_STATUS=3
+        warn "LiteLLM serves again, but 'start' did not complete (see above); run 'papaia-ctl start'."
+    else
+        _UPGRADE_MOVE_STATUS=1
+        error "LiteLLM did not come back. Run: papaia-ctl setup --model-gateway=litellm, then papaia-ctl start."
+    fi
+    rm -f "$started"
+    return 0
 }
 
 # Phase 2 of a distributed installation: every node gets the target release, the
