@@ -1863,7 +1863,7 @@ _rollback_journal_warning() {
     [ "$finished" != "-" ] || next="upgrade --release-lock -y"
     warn "Release $from does not know these erasure journals, which have entries since $point:"
     warn "    $names"
-    warn "What was deleted there is back afterwards, and this command ends with exit code 3 and"
+    warn "What was deleted there is back afterwards, and this command may end with exit code 3 and"
     warn "'erasure probe failed'. That is expected. Do not run 'restore', 'rollback' or"
     warn "'recover-snapshot' after it, but"
     warn "    papaia-ctl $next --config-dir=$CONFIG_DIR"
