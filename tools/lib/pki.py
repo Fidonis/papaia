@@ -46,7 +46,7 @@ import stat
 import subprocess
 import tempfile
 import time
-from collections.abc import Collection, Mapping
+from collections.abc import Callable, Collection, Mapping
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -398,13 +398,13 @@ def request_context(
     addon_path: Path | None,
     config_dir: Path | None,
     repo_root: Path | None,
-    earlier_only: bool = False,
+    by_precedence: bool = False,
 ) -> dict:
     """The `compose` and `taken` arguments of `parse_request` for add-on `name`: what its
     compose file declares and what the core and the other modules hold. Empty where the
     caller does not know the folder or the installation. ComposeUnknown when the compose
-    file cannot be read: the names cannot be judged then. `earlier_only`: only the add-ons
-    installed before this one count as holders (`taken_names`)."""
+    file cannot be read: the names cannot be judged then. `by_precedence`: only the add-ons
+    that precede this one count as holders (`taken_names`)."""
     found: dict = {}
     if addon_path is not None:
         services, why = _read_compose(addon_path)
@@ -415,7 +415,7 @@ def request_context(
             )
         found["compose"] = services
     if config_dir is not None and repo_root is not None:
-        found["taken"] = taken_names(config_dir, repo_root, name, earlier_only=earlier_only)
+        found["taken"] = taken_names(config_dir, repo_root, name, by_precedence=by_precedence)
     return found
 
 
@@ -496,24 +496,57 @@ def compose_services(addon_path: Path) -> set[str] | None:
 
 
 def _installed(
-    config_dir: Path, repo_root: Path, exclude: str = "", earlier_only: bool = False
-) -> list[tuple[str, Path]]:
-    """Name and folder of every installed add-on that holds names, in the order they were
-    installed: the add-ons of the deployment that are active, so neither one that was only
-    removed (`addon remove` keeps its entry, inactive) nor `exclude`, the add-on asking. With
-    `earlier_only` only those listed before `exclude` (all of them where it is not listed).
-    An add-on installed again after a removal keeps its old place in the list."""
-    found: list[tuple[str, Path]] = []
+    config_dir: Path, repo_root: Path, exclude: str = ""
+) -> list[tuple[str, Path, bool]]:
+    """Name, folder and place of every installed add-on that holds names: the add-ons of the
+    deployment that are active, so neither one that was only removed (`addon remove` keeps
+    its entry, inactive) nor `exclude`, the add-on asking. The place is whether it is listed
+    before `exclude` (True for all where that is not listed): the order of `deployment.yaml`,
+    which is the order of the first installation, an add-on installed again keeping its place."""
+    found: list[tuple[str, Path, bool]] = []
+    passed = False
     for entry in deployment.active_addons(deployment.load(config_dir) or {}):
         other = entry.get("name")
         if not other or not entry.get("path"):
             continue
         if other == exclude:
-            if earlier_only:
-                break
+            passed = True
             continue
-        found.append((str(other), deployment.resolve_addon_path(entry, repo_root)))
+        found.append((str(other), deployment.resolve_addon_path(entry, repo_root), not passed))
     return found
+
+
+def _issued(config_dir: Path) -> dict[str, set[str]]:
+    """Module -> the names it has a certificate issued for, from the PKI's own record (the
+    inventory): the names of its requests and their DNS names, those held back left out."""
+    found: dict[str, set[str]] = {}
+    for service in (read_inventory(config_dir) or {}).get("services") or []:
+        if not isinstance(service, dict) or service.get("state") == "held":
+            continue
+        names = found.setdefault(str(service.get("module")), set())
+        names.add(str(service.get("name")))
+        names.update(str(n) for n in service.get("dns") or [])
+    return found
+
+
+def _yielding(
+    config_dir: Path, exclude: str, by_precedence: bool
+) -> Callable[[str, bool, str], bool]:
+    """Whether the name `n` of add-on `other` (listed `earlier` than `exclude`) is one the
+    asking add-on gives way to. Without `by_precedence` (an install, an upgrade, a rollback:
+    the asking add-on is the newcomer) it gives way to every other. Otherwise the one that has
+    a certificate issued for the name keeps it, whatever the order of `deployment.yaml` says
+    (an edit or a restore can reorder it); only where both or neither have one the earlier
+    add-on keeps it."""
+    issued = _issued(config_dir) if by_precedence else {}
+
+    def gives_way(other: str, earlier: bool, n: str) -> bool:
+        if not by_precedence:
+            return True
+        theirs, mine = n in issued.get(other, ()), n in issued.get(exclude, ())
+        return theirs if theirs != mine else earlier
+
+    return gives_way
 
 
 def holders(
@@ -522,7 +555,7 @@ def holders(
     exclude: str = "",
     *,
     server_only: bool = False,
-    earlier_only: bool = False,
+    by_precedence: bool = False,
 ) -> dict[str, str]:
     """The names something already holds a certificate request for, with who: the core's own
     PKI requests (whichever profile is on) and those of every other installed add-on
@@ -535,10 +568,12 @@ def holders(
         block = doc.get("pki") if isinstance(doc, dict) else None
         for name in sorted(_requested_names(block, server_only)):
             found.setdefault(name, "the core")
-    for other, folder in _installed(config_dir, repo_root, exclude, earlier_only):
+    gives_way = _yielding(config_dir, exclude, by_precedence)
+    for other, folder, earlier in _installed(config_dir, repo_root, exclude):
         manifest, _ = deployment.load_addon_manifest(folder)
         for name in sorted(_requested_names((manifest or {}).get("pki"), server_only)):
-            found.setdefault(name, f"add-on '{other}'")
+            if gives_way(other, earlier, name):
+                found.setdefault(name, f"add-on '{other}'")
     return found
 
 
@@ -559,23 +594,26 @@ def core_names(repo_root: Path) -> set[str]:
 
 
 def taken_names(
-    config_dir: Path, repo_root: Path, exclude: str = "", earlier_only: bool = False
+    config_dir: Path, repo_root: Path, exclude: str = "", by_precedence: bool = False
 ) -> dict[str, str]:
     """The service and DNS names an add-on must not hold a certificate for, each with its
     holder: the names the core holds (its catalogue, its compose files, its PKI requests),
     the names another add-on holds a request for (`holders`) and the services of its compose
     file (`_read_compose`, `include:` followed). Only the add-ons `_installed` hold names;
-    `exclude` is the add-on itself. With `earlier_only` that is only those installed before
-    it: of two add-ons with a name in common the later one gives way, the earlier one is not
-    affected. An add-on's name for its own certificate can then never be one a client of the
-    platform already trusts for another server, and a client certificate's name (`CN`) is
-    that of one service only."""
+    `exclude` is the add-on itself. With `by_precedence` (a run that issues, not an install)
+    of two add-ons with a name in common the one with a certificate issued for it keeps the
+    name, or else the earlier one: the other gives way and the holder is not affected.
+    An add-on's name for its own certificate can then never be one a client of the platform
+    already trusts for another server, and a client certificate's name (`CN`) is that of one
+    service only."""
     names = dict.fromkeys(core_names(repo_root), "the core")
-    for name, who in holders(config_dir, repo_root, exclude, earlier_only=earlier_only).items():
+    for name, who in holders(config_dir, repo_root, exclude, by_precedence=by_precedence).items():
         names.setdefault(name, who)
-    for other, folder in _installed(config_dir, repo_root, exclude, earlier_only):
+    gives_way = _yielding(config_dir, exclude, by_precedence)
+    for other, folder, earlier in _installed(config_dir, repo_root, exclude):
         for service in sorted(compose_services(folder) or ()):
-            names.setdefault(service, f"add-on '{other}'")
+            if gives_way(other, earlier, service):
+                names.setdefault(service, f"add-on '{other}'")
     return names
 
 
@@ -656,7 +694,7 @@ def addon_refusal(
         parse_request(
             block, name, f"{name}/papaia-app.yaml", addon=True,
             **(
-                request_context(name, addon_path, config_dir, repo_root, earlier_only=not newcomer)
+                request_context(name, addon_path, config_dir, repo_root, by_precedence=not newcomer)
                 if block else {}
             ),
         )
@@ -722,7 +760,7 @@ def _addon_requests(
     try:
         return parse_request(
             block, name, f"{name}/papaia-app.yaml", addon=True,
-            **request_context(name, path, config_dir, repo_root, earlier_only=True),
+            **request_context(name, path, config_dir, repo_root, by_precedence=True),
         )
     except ComposeUnknown as exc:
         # The names cannot be judged: what the add-on has stays where it is, nothing is

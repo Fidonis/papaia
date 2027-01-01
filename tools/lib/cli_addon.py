@@ -2449,6 +2449,28 @@ def _rollback_target(args: argparse.Namespace) -> tuple[dict, dict, Path, dict] 
         addon_path=target, person_policies=_person_policies(Path(args.config_dir)),
     ):
         return None
+    # The version it goes back to asks for names as an install does (docs/pki.md): an add-on
+    # that came later may hold one of them by now. A rollback the operator asks for is
+    # refused, naming the holder. The way back of a failed upgrade is not: it must not leave
+    # the add-on half upgraded, so it goes back, says so, and the next start holds back the
+    # certificates of the names the other add-on keeps.
+    config_dir = Path(args.config_dir)
+    refusal = pki.addon_refusal(
+        args.name, manifest, common.parse_env_file(config_dir / ".env"),
+        addon_path=target, config_dir=config_dir, repo_root=repo_root, newcomer=True,
+    )
+    if refusal and getattr(args, "automatic", False):
+        print(
+            f"WARNING: addon '{args.name}' goes back to a version whose certificate request "
+            f"the next start holds back: {refusal}",
+            file=sys.stderr,
+        )
+    elif refusal:
+        print(
+            f"ERROR: addon '{args.name}' cannot go back to the version before: {refusal}",
+            file=sys.stderr,
+        )
+        return None
     # An upgrade that failed goes back to the version its containers still run, whatever the
     # operator hosts file lists (_addon_rollback_apply then leaves the render out).
     if not getattr(args, "automatic", False) and _operator_hosts_refuse(

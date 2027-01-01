@@ -55,6 +55,9 @@ entries:
       that add-on alone and names it in a warning: its certificate and key are renamed in their
       directory to `tls.key.held` and the like, and it is issued afresh once the request is in
       order; where the compose file cannot be read, its certificates stay as they are and are not
-      renewed. The core's own certificates and those of other add-ons are never held back by it.
+      renewed. The core's own certificates and those of other add-ons are never held back by it. Of two
+      add-ons with a name in common the one that has a certificate for it keeps it, whatever the
+      order of `deployment.yaml`; `addon rollback` is refused for a version whose names another
+      add-on holds.
       Under the kritis security profile an add-on without a request, or one that asks for a name
       of the core, still stops the run.

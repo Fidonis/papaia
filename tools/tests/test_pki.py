@@ -1181,3 +1181,37 @@ def test_a_cycle_and_a_chain_that_is_too_deep_end(install):
              for i in range(pki._INCLUDE_DEPTH + 3)}
     folder = _compose(install, "include:\n  - c0.yml\nservices:\n  api: {}\n", chain)
     assert pki.compose_services(folder) is None
+
+
+# ── who holds a name does not depend on the order of deployment.yaml ────────
+
+
+def test_a_name_stays_with_the_add_on_that_has_a_certificate_for_it_whatever_the_order(install):
+    """An operator edit or a restore can reorder `deployment.yaml`: the add-on that already has
+    a certificate issued for the name keeps it, the other one is held, in either order."""
+    one = {"services": [{"name": "first", "uid": 1, "server": {"dns": ["first", "shared"]}}]}
+    two = {"services": [{"name": "second", "uid": 1, "server": {"dns": ["second", "shared"]}}]}
+    _install_later(install, "second", ["second", "shared"], two)
+    _issue(install)
+    root = pki.pki_dir(install["config"])
+    before = (root / "second" / "second" / "tls.crt").read_bytes()
+    _install_later(install, "first", ["first", "shared"], one)
+    path = install["config"] / "deployment.yaml"
+    doc = yaml.safe_load(path.read_text())
+    doc["addons"].sort(key=lambda entry: entry["name"] != "first")  # `first` now comes first
+    path.write_text(yaml.safe_dump(doc))
+    assert [e["name"] for e in doc["addons"]][0] == "first"
+
+    result = _issue(install)
+
+    assert (root / "second" / "second" / "tls.crt").read_bytes() == before
+    assert not any(w.startswith("second/") for w in result.warnings)
+    assert any(w.startswith("first/first: not issued") and "add-on 'second'" in w
+               for w in result.warnings)
+    assert not (root / "first" / "first").exists()
+    # The same again, and with the old order back: nothing moves.
+    doc["addons"].sort(key=lambda entry: entry["name"] != "second")
+    path.write_text(yaml.safe_dump(doc))
+    again = _issue(install)
+    assert (root / "second" / "second" / "tls.crt").read_bytes() == before
+    assert not any(w.startswith("second/") for w in again.warnings)
