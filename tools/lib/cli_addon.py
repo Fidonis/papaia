@@ -1359,7 +1359,10 @@ def _addon_install(args: argparse.Namespace, held: contextlib.ExitStack) -> int:
         return 2
     # Under the kritis security profile an add-on without a `pki:` request is refused
     # here, before anything is recorded; a malformed request under every profile.
-    refusal = pki.addon_refusal(name, manifest, common.parse_env_file(config_dir / ".env"))
+    refusal = pki.addon_refusal(
+        name, manifest, common.parse_env_file(config_dir / ".env"),
+        addon_path=addon_path, config_dir=config_dir, repo_root=repo_root, newcomer=True,
+    )
     if refusal:
         print(f"ERROR: {refusal}", file=sys.stderr)
         return 2
@@ -2085,6 +2088,14 @@ def _addon_upgrade_plan(args: argparse.Namespace, held: contextlib.ExitStack) ->
         addon_path=candidate.new_path,
         person_policies=_person_policies(Path(args.config_dir)),
     )
+    # A service of the new version must not carry the name of a certificate request of the core
+    # or of another add-on (docs/pki.md); the add-on being upgraded gives way.
+    conflict = pki.newcomer_refusal(
+        args.name, candidate.new_path, Path(args.config_dir), Path(args.repo_root)
+    )
+    if conflict:
+        print(f"ERROR: addon '{args.name}': {conflict}", file=sys.stderr)
+        return 2
     plan = addon_upgrade.build_plan(candidate, Path(args.config_dir))
     plan["compat"] = _compat_json(result)
     # The image check of the new version, which bash ran before this step (a dry run

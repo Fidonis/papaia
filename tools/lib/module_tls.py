@@ -66,12 +66,15 @@ def covers_provider(provider: str) -> bool:
     return provider in ADDONS
 
 
-def server_names(block: object, module: str, source: str, *, addon: bool) -> dict:
-    """Service -> DNS names of its server certificate, from one `pki:` block."""
+def server_names(
+    block: object, module: str, source: str, *, addon: bool, context: dict | None = None
+) -> dict:
+    """Service -> DNS names of its server certificate, from one `pki:` block. `context` are
+    the `compose` and `taken` arguments of `pki.parse_request` (`pki.request_context`)."""
     from . import pki  # pki imports the realm sync, which imports the render path
 
     try:
-        requests = pki.parse_request(block, module, source, addon=addon)
+        requests = pki.parse_request(block, module, source, addon=addon, **(context or {}))
     except pki.PkiError as exc:
         raise ModuleTlsError(str(exc)) from None
     return {r.name: r.dns for r in requests if r.dns}
