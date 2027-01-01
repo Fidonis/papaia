@@ -1199,40 +1199,105 @@ def _precheck_grants(config_dir: Path, names: addon_names.Review) -> None:
     if not names.required:
         return
     try:
-        service_grants.precheck_requests(config_dir, list(names.requests))
+        service_grants.precheck_requests(
+            config_dir, list(names.requests), person=pairing_approval.acting_person()
+        )
     except (pairing_approval.PairingError, realm_sync.RealmSyncError, OSError) as exc:
         raise addon_names.NamesError(str(exc)) from None
 
 
-def _record_grants(
-    config_dir: Path, repo_root: Path, names: addon_names.Review, confirmation: str | None
-) -> None:
-    """Record the service grants the add-on asked for, once the operator confirmed its names
-    in this run (ADR 0060), and drop those of accounts this version no longer declares. A
+def _grant_accounts(register: realm_sync.Register, module: str) -> set[str]:
+    """Every service account `module` may declare, those of the platform register too: the
+    grants of these are its own."""
+    return {
+        account for account, found in register.service_accounts.items()
+        if found.declared_by(module)
+    }
+
+
+def _dropped_names(names: addon_names.Review) -> tuple[set[str], set[str]]:
+    """The service accounts and audiences the version recorded before had and this one does
+    not."""
+    if names.records is None:
+        return set(), set()
+    module = names.offer.module
+    rows = names.records.register.of(module)
+    record = names.records.provenance.get(module)
+    accounts = {r.name for r in rows if r.kind == "service-account"}
+    audiences = {r.name for r in rows if r.kind == "audience"}
+    if record is not None:
+        accounts |= set(record.service_accounts)
+        audiences |= set(record.audiences)
+    return (
+        accounts - {a["id"] for a in names.offer.accounts},
+        audiences - {a["audience"] for a in names.offer.audiences},
+    )
+
+
+def _record_names_and_grants(
+    config_dir: Path, repo_root: Path, names: addon_names.Review, confirmation: str | None,
+    writer: addon_names.Writer, operation: str,
+) -> list[dict]:
+    """Record the names of the version and what follows for the service grants (ADR 0060):
+    the requests the operator confirmed with the names in this run are recorded, and the
+    grants of accounts and to audiences the version no longer declares are removed. A
     confirmation recorded before decides nothing again, and a grant the operator revoked is
     not recorded again by it. A grant of a write waits for a second host account while
-    approvals.four_eyes is on."""
-    o = names.offer
-    if names.records is not None:
-        before = {
-            r.name for r in names.records.register.of(o.module) if r.kind == "service-account"
-        }
-        gone = before - {a["id"] for a in o.accounts}
-        if gone:
-            try:
-                service_grants.forget(config_dir, gone, set(), keep_revoked=True)
-            except (pairing_approval.PairingError, realm_sync.RealmSyncError, OSError) as exc:
-                raise addon_names.NamesError(f"service grants cannot be removed: {exc}") from None
-    if confirmation is None or not names.required or not names.requests:
+    approvals.four_eyes is on. Where the grants cannot be changed, neither the names nor a
+    part of the change stays, so the next run asks again. Returns what changed in the
+    grants (`service_grants.changes`)."""
+    module = names.offer.module
+    accounts, audiences = _dropped_names(names)
+    asks = confirmation is not None and names.required and bool(names.requests)
+    if not (asks or accounts or audiences):
+        writer.record(names.offer, confirmation, operation)
+        return []
+    errors = (pairing_approval.PairingError, realm_sync.RealmSyncError, OSError)
+    names_before = addon_names.recorded(names.records, module)
+    try:
+        grants_before = service_grants.rows(config_dir)
+    except errors as exc:
+        raise addon_names.NamesError(f"service grants cannot be read: {exc}") from None
+    writer.record(names.offer, confirmation, operation)
+    try:
+        if asks:
+            for line in service_grants.record_requests(
+                config_dir, repo_root, list(names.requests),
+                person=pairing_approval.acting_person(),
+            ):
+                print(line)
+        if accounts or audiences:
+            for text in service_grants.forget(
+                config_dir, accounts, audiences, serving=module, keep_revoked=True
+            ):
+                print(f"service grant removed: {text}")
+        return service_grants.changes(grants_before, service_grants.rows(config_dir))
+    except errors as exc:
+        try:
+            if names_before is not None:
+                writer.restore(module, names_before, operation)
+            service_grants.undo(
+                config_dir,
+                service_grants.changes(grants_before, service_grants.rows(config_dir)),
+            )
+        except (addon_names.NamesError, *errors) as again:
+            print(f"WARNING: addon '{module}': not all of it could be taken back: {again}",
+                  file=sys.stderr)
+        raise addon_names.NamesError(f"service grants cannot be recorded: {exc}") from None
+
+
+def _undo_grants(config_dir: Path, name: str, made: list[dict] | None) -> None:
+    """The way back of a failed upgrade takes back what its switch did to the service
+    grants. Never stops the way back."""
+    if not made:
         return
     try:
-        lines = service_grants.record_requests(
-            config_dir, repo_root, list(names.requests), person=pairing_approval.acting_person()
-        )
-    except (pairing_approval.PairingError, realm_sync.RealmSyncError, OSError) as exc:
-        raise addon_names.NamesError(f"service grants cannot be recorded: {exc}") from None
-    for line in lines:
-        print(line)
+        for line in service_grants.undo(config_dir, made):
+            print(line)
+    except (pairing_approval.PairingError, realm_sync.RealmSyncError, OSError, KeyError,
+            TypeError) as exc:
+        print(f"WARNING: addon '{name}': its service grants cannot be put back: {exc}",
+              file=sys.stderr)
 
 
 def _names_refused(name: str, refusals) -> bool:
@@ -1466,8 +1531,9 @@ def _addon_install(args: argparse.Namespace, held: contextlib.ExitStack) -> int:
                 config_dir, repo_root, names, addon_path, current_path=registered_at
             )
         _precheck_grants(config_dir, names)
-        writer.record(names.offer, confirmation, "install")
-        _record_grants(config_dir, repo_root, names, confirmation)
+        _record_names_and_grants(
+            config_dir, repo_root, names, confirmation, writer, "install"
+        )
     deployment.save(config_dir, deployed)
     held.close()  # recorded and registered
     confirmed = _confirm_files(args, addon_path, "addon-install", shown.get(name, ""))
@@ -2343,8 +2409,12 @@ def _addon_upgrade_apply(args: argparse.Namespace, held: contextlib.ExitStack) -
                 current_path=candidate.current_path,
             )  # fmt: skip
         _precheck_grants(config_dir, names)
-        writer.record(names.offer, confirmation, "upgrade")
-        _record_grants(config_dir, repo_root, names, confirmation)
+        made = _record_names_and_grants(
+            config_dir, repo_root, names, confirmation, writer, "upgrade"
+        )
+    if made and isinstance(previous, dict) and not plan["in_place"]:
+        # What an automatic way back takes back again; a retry keeps the first one.
+        previous.setdefault("grants", made)
     deployment.save(config_dir, deployed)
     held.close()
     # The switch itself, before anything that may still fail after it: the configuration
@@ -2565,6 +2635,7 @@ def _addon_rollback_apply(args: argparse.Namespace, held: contextlib.ExitStack) 
     # which asks for no new confirmation and puts back what was recorded of it.
     automatic = getattr(args, "automatic", False)
     kept = (entry.get("previous") or {}).get("names") if automatic else None
+    made = (entry.get("previous") or {}).get("grants") if automatic else None
     names = confirmation = writer = None
     if not automatic:
         names = _rollback_names(args, entry, target, manifest)
@@ -2591,10 +2662,12 @@ def _addon_rollback_apply(args: argparse.Namespace, held: contextlib.ExitStack) 
                     way_back=True,
                 )  # fmt: skip
             _precheck_grants(config_dir, names)
-            writer.record(names.offer, confirmation, "rollback")
-            _record_grants(config_dir, repo_root, names, confirmation)
+            _record_names_and_grants(
+                config_dir, repo_root, names, confirmation, writer, "rollback"
+            )
     else:
         _record_way_back(config_dir, repo_root, args.name, target, manifest, kept)
+        _undo_grants(config_dir, args.name, made)
     deployment.save(config_dir, deployed)
     # The way back of a failed upgrade to a version whose frames do not take a listed host:
     # the render would stop, so it is left to the start after the file is corrected. The way
@@ -3002,11 +3075,16 @@ def cmd_addon_uninstall(args: argparse.Namespace) -> int:
         return 2
     # Likewise the service grants of its accounts and to its audiences (lib/service_grants.py).
     try:
-        held_accounts = {
-            row.name for row in realm_sync.reading_register(config_dir).installed_of(name)
-            if row.kind == "service-account"
+        register = realm_sync.reading_register(config_dir)
+        # The grants of the accounts it may declare, and those to what it serves: the
+        # manifest, and what is recorded where the manifest is gone.
+        served = audiences | {
+            row.name for row in register.installed_of(name) if row.kind == "audience"
         }
-        service_grants.forget(config_dir, held_accounts, audiences, {name})
+        for text in service_grants.forget(
+            config_dir, _grant_accounts(register, name), served, {name}, serving=name
+        ):
+            print(f"service grant removed: {text}")
     except (pairing_approval.PairingError, realm_sync.RealmSyncError, OSError) as exc:
         print(f"ERROR: addon '{name}': its service grants cannot be removed: {exc}. "
               "Nothing was uninstalled.", file=sys.stderr)

@@ -352,7 +352,7 @@ def test_a_read_grant_is_confirmed_and_audited(host):
     assert doc["format"] == rs.SERVICE_GRANTS_FORMAT
     assert doc["grants"] == [{
         "account": "svc-flow-events", "audience": MSSQL, "effects": ["r"],
-        "state": "confirmed", "confirmed_by": "host:anna",
+        "state": "confirmed", "confirmed_by": "host:anna", "served_by": "mssql",
     }]
     rows = [r for r in _audit(host["config"]) if r.get("event") == "exchange_right_changed"]
     assert len(rows) == 1 and rows[0]["result"] == "allowed"
@@ -507,6 +507,12 @@ def _planned(monkeypatch, plan, register):
     monkeypatch.setattr(rs, "reading_register", lambda _dir: register)
 
 
+def _some_grants_file(config_dir: Path) -> None:
+    """The override is planned for only where a grant was ever recorded."""
+    (config_dir / "security").mkdir(parents=True, exist_ok=True)
+    rs.service_grants_path(config_dir).touch()
+
+
 def test_the_registry_override_lists_the_service_clients_of_a_grant():
     doc = me_connect.override({"COMPOSE_PROFILES": "connect"}, {"CONNECT_SERVICE_CLIENTS": "a=b"},
                               rag_registered=False, granted=["svc-flow-events=flow"])
@@ -531,6 +537,7 @@ def _outputs(monkeypatch, tmp_path, effects: str, state: str = "confirmed"):
     grants = _grants(register, ("svc-acme-sync", CONNECT, effects, state, *extra))
     plan = _plan(register, modules, grants)
     _planned(monkeypatch, plan, register)
+    _some_grants_file(tmp_path)
     return (
         SCOPE_CONNECT in _scopes(plan, "svc-acme-sync"),
         addon_azp.released(plan, [], CONNECT),
@@ -568,6 +575,7 @@ def test_a_grant_that_is_not_active_gives_none_of_the_four_outputs(
         grants, _ = rs.counted_service_grants(tmp_path, register, recorded=grants)
     plan = _plan(register, modules, grants)
     _planned(monkeypatch, plan, register)
+    _some_grants_file(tmp_path)
     assert SCOPE_CONNECT not in _scopes(plan, "svc-acme-sync")
     assert addon_azp.released(plan, [], CONNECT) == {}
     assert catalog.approved_callers(tmp_path, tmp_path) == {}
@@ -585,6 +593,8 @@ def test_the_registry_service_is_the_module_that_owns_the_account(monkeypatch, t
         ("svc-flow-events", CONNECT, "r", "confirmed"),
     )
     _planned(monkeypatch, _plan(register, modules, grants), register)
+    assert me_connect.granted_clients(tmp_path, tmp_path) == []  # no grant was ever recorded
+    _some_grants_file(tmp_path)
     assert me_connect.granted_clients(tmp_path, tmp_path) == [
         "svc-acme-sync=acme",
         "svc-flow-events=flow",
@@ -1067,6 +1077,20 @@ def test_a_grant_counts_only_while_the_module_it_was_confirmed_for_serves_the_au
     assert any("confirmed while other served the audience" in n for n in plan.notes)
 
 
+def test_approving_an_audience_another_module_serves_now_is_a_new_decision(host, monkeypatch):
+    monkeypatch.setattr(rs, "self_approval_allowed", lambda _dir: False)
+    assert _decide(host, "svc-flow-events", MSSQL, ("r", "w")) == "waiting"
+    assert _decide(host, "svc-flow-events", MSSQL, None, person="host:bert") == "confirmed"
+    offered = {MSSQL: service_grants.Offer(
+        MSSQL, "other", host["offers"][MSSQL].identity, host["offers"][MSSQL].effects
+    )}
+    moved = {**host, "offers": offered}
+    # The confirmation of the former module does not carry over: a write waits again.
+    assert _decide(moved, "svc-flow-events", MSSQL, None) == "waiting"
+    rows = yaml.safe_load(rs.service_grants_path(host["config"]).read_text())["grants"]
+    assert [(r["state"], r["served_by"]) for r in rows] == [("pending", "other")]
+
+
 def test_an_add_on_account_is_released_for_no_more_than_it_declares_now():
     register = _registered(*BETA, *ACME)
     persons = {"requested_by": "host:anna", "confirmed_by": "host:bert"}
@@ -1079,3 +1103,167 @@ def test_an_add_on_account_is_released_for_no_more_than_it_declares_now():
     assert plan.service_grants == {"mcp-acme": {"svc-beta-sync": ("r",)}}
     assert addon_azp.released(plan, [], "mcp-acme") == {"svc-beta-sync": ["read"]}
     assert any("released with r only" in n for n in plan.notes)
+
+
+def test_the_serving_add_on_takes_its_grants_but_not_the_revocations_of_others(host):
+    _decide(host, "svc-flow-events", MSSQL, ("r",))
+    service_grants.revoke(host["config"], host["register"], "svc-flow-events", MSSQL,
+                          person="host:anna")
+    assert service_grants.forget(host["config"], set(), {MSSQL}, {"mssql"},
+                                 serving="mssql") == []
+    assert _states_of(host["config"]) == [("svc-flow-events", MSSQL, "revoked")]
+    assert service_grants.forget(host["config"], {"svc-flow-events"}, set())
+    assert _states_of(host["config"]) == []
+    # Not revoked, a grant goes with the module that served it, its audience named or not.
+    _decide(host, "svc-flow-events", MSSQL, ("r",))
+    assert service_grants.forget(host["config"], set(), {MSSQL}, serving="other") == []
+    assert len(service_grants.forget(host["config"], set(), set(), {"mssql"})) == 1
+
+
+def test_the_uninstall_counts_the_accounts_of_the_platform_register_as_the_add_ons_own():
+    accounts = cli_addon._grant_accounts(REGISTER, "papaia-flow")
+    assert {"svc-flow-events", "flow-control"} <= accounts
+    assert "svc-studio-notify" not in accounts
+
+
+def test_uninstalling_the_serving_add_on_removes_a_grant_its_manifest_no_longer_names(
+    asking, capsys
+):
+    assert cli_addon.cmd_addon_install(_args(asking, accept_names=_hash(asking, capsys))) == 0
+    register = rs.reading_register(asking["config"])
+    offered = service_grants.offers(asking["config"], asking["repo"], register)
+    service_grants.decide(asking["config"], register, offered, "svc-flow-events", "mcp-acme",
+                          ("r",), person="host:anna")
+    manifest_path = asking["acme"] / "papaia-app.yaml"
+    manifest = yaml.safe_load(manifest_path.read_text())
+    manifest.pop("exposes")
+    manifest_path.write_text(yaml.safe_dump(manifest))
+    capsys.readouterr()
+    assert cli_addon.cmd_addon_uninstall(_args(asking, purge_data=False)) == 0
+    assert "service grant removed: svc-flow-events -> mcp-acme (r)" in capsys.readouterr().out
+    assert _states(asking) == []
+
+
+# ── the names and the grants of a version are recorded together ─────────────
+
+
+def _asking_v2(asking: dict, capsys) -> str:
+    """`asking` installed, with a version 2 that asks for the registry; returns the hash."""
+    assert cli_addon.cmd_addon_install(_args(asking, accept_names=_hash(asking, capsys))) == 0
+    asking["v2"] = _acme(asking["tmp"] / "v2" / "acme", "1.1.0")
+    _ask({"acme": asking["v2"]}, CONNECT)
+    capsys.readouterr()
+    assert cli_addon.cmd_addon_upgrade_plan(_args(asking, path=str(asking["v2"]), json=True)) == 0
+    return json.loads(capsys.readouterr().out)["names"]["hash"]
+
+
+def test_names_are_not_recorded_where_the_grants_cannot_be(asking, capsys, monkeypatch):
+    accepted = _asking_v2(asking, capsys)
+    before = _records(asking).provenance["acme"].content
+    apply = _args(asking, path=str(asking["v2"]), accept_names=accepted)
+
+    def fail(*_a, **_k):
+        raise service_grants.GrantError("no room left")
+
+    with monkeypatch.context() as patched:
+        patched.setattr(service_grants, "record_requests", fail)
+        assert cli_addon.cmd_addon_upgrade_apply(apply) == 2
+    assert "service grants cannot be recorded: no room left" in capsys.readouterr().err
+    assert _records(asking).provenance["acme"].content == before
+    # So the next run asks again and records what was asked for.
+    assert cli_addon.cmd_addon_upgrade_apply(apply) == 0
+    assert _grants_recorded(asking) == [("svc-acme-sync", CONNECT, True)]
+
+
+def test_a_host_account_without_a_name_stops_before_the_names_are_recorded(
+    asking, capsys, monkeypatch
+):
+    _ask(asking, CONNECT)
+    accepted = _hash(asking, capsys)
+    monkeypatch.setattr(pa, "acting_person", lambda: pa.UNKNOWN)
+    assert cli_addon.cmd_addon_install(_args(asking, accept_names=accepted)) == 2
+    assert "cannot be named" in capsys.readouterr().err
+    assert "acme" not in _records(asking).provenance
+    assert not rs.service_grants_path(asking["config"]).exists()
+
+
+def test_the_automatic_way_back_puts_back_the_grants_the_upgrade_removed(asking, capsys):
+    _ask(asking, CONNECT)
+    assert cli_addon.cmd_addon_install(_args(asking, accept_names=_hash(asking, capsys))) == 0
+    asking["v2"] = _acme(asking["tmp"] / "v2" / "acme", "1.1.0")
+    _rename_account(asking["v2"], "svc-acme-sync", "svc-acme-other")
+    capsys.readouterr()
+    _confirmed_upgrade(asking, capsys)
+    assert "service grant removed: svc-acme-sync -> papaia-connect (r)" in capsys.readouterr().out
+    assert _states(asking) == []
+    assert cli_addon.cmd_addon_rollback_apply(_args(asking, automatic=True)) == 0
+    assert "service grant put back: svc-acme-sync -> papaia-connect (r)" in capsys.readouterr().out
+    assert _states(asking) == [("svc-acme-sync", CONNECT, "confirmed")]
+
+
+def test_the_way_back_leaves_a_decision_taken_since(host):
+    _decide(host, "svc-flow-events", MSSQL, ("r",))
+    before = service_grants.rows(host["config"])
+    service_grants.forget(host["config"], set(), {MSSQL}, keep_revoked=True)
+    made = service_grants.changes(before, service_grants.rows(host["config"]))
+    _decide(host, "svc-flow-events", MSSQL, ("r",))
+    service_grants.revoke(host["config"], host["register"], "svc-flow-events", MSSQL,
+                          person="host:anna")
+    assert service_grants.undo(host["config"], made) == []
+    assert _states_of(host["config"]) == [("svc-flow-events", MSSQL, "revoked")]
+
+
+# ── what is shown, and what a refusal leaves behind ─────────────────────────
+
+
+def test_a_grant_of_the_registry_says_that_it_hands_over_credentials(asking, capsys):
+    _ask(asking, CONNECT)
+    assert cli_addon.cmd_addon_install(_args(asking)) == 4
+    assert "hands the account stored credentials" in capsys.readouterr().err
+    register = rs.load_register()
+    offer = service_grants.Offer(CONNECT, CONNECT, frozenset({"service"}), frozenset({"r"}))
+    grant = rs.ServiceGrant("svc-flow-events", CONNECT, ("r",), False)
+    assert service_grants.REGISTRY_NOTE in service_grants.statement(grant, offer)
+    args = argparse.Namespace(accept_grant=None)
+    assert service_grants._confirmed(args, grant, offer) is False
+    assert "hands the account stored credentials" in capsys.readouterr().err
+    assert "svc-flow-events" in register.service_accounts
+
+
+def test_a_refusal_before_the_question_is_audited(host):
+    assert service_grants.cmd_approve(_command(host, audience="papaia-data")) == 2
+    row = _audit(host["config"])[-1]
+    assert row["result"] == "denied" and "svc-flow-events/papaia-data" in json.dumps(row)
+
+
+def test_a_grant_that_changes_while_it_is_shown_is_not_recorded(host, monkeypatch, capsys):
+    monkeypatch.setattr(rs, "self_approval_allowed", lambda _dir: False)
+    assert _decide(host, "svc-flow-events", MSSQL, ("w",)) == "waiting"
+
+    def answered_after_a_change(*_a):
+        # The requester replaces the request while the second person reads the question.
+        service_grants.revoke(host["config"], host["register"], "svc-flow-events", MSSQL,
+                              person="host:anna")
+        assert _decide(host, "svc-flow-events", MSSQL, ("r", "w")) == "waiting"
+        return True
+
+    monkeypatch.setattr(service_grants, "_confirmed", answered_after_a_change)
+    monkeypatch.setattr(pa, "acting_person", lambda: "host:bert")
+    assert service_grants.cmd_approve(_command(host, effects=None)) == 2
+    assert "changed while it was shown" in capsys.readouterr().err
+    assert _states_of(host["config"]) == [("svc-flow-events", MSSQL, "pending")]
+
+
+def test_approving_for_an_add_on_account_says_when_the_grant_counts(asking, capsys):
+    assert cli_addon.cmd_addon_install(_args(asking, accept_names=_hash(asking, capsys))) == 0
+    command = argparse.Namespace(
+        config_dir=str(asking["config"]), repo_root=str(asking["repo"]), account="svc-acme-sync",
+        audience=CONNECT, effects="r", accept_grant=None, json=False,
+    )
+    capsys.readouterr()
+    assert service_grants.cmd_approve(command) == 4
+    command.accept_grant = next(
+        w for w in capsys.readouterr().err.split() if w.startswith("sha256:")
+    )
+    assert service_grants.cmd_approve(command) == 0
+    assert "counts only while its manifest names papaia-connect" in capsys.readouterr().out

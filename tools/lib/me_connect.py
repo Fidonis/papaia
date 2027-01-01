@@ -200,6 +200,8 @@ def granted_clients(config_dir: Path, repo_root: Path | None) -> list[str]:
     from . import envtree
     from . import realm_sync as rs  # the realm sync imports the render path
 
+    if not rs.service_grants_path(config_dir).exists():
+        return []  # no grant was ever recorded: nothing to plan for
     try:
         tree = envtree.load_config_dir_tree(config_dir, repo_root)
         plan, _ = rs.installation_plan(tree, config_dir, repo_root, person_policies=False)

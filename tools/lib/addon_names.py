@@ -618,14 +618,21 @@ def snapshot(records: Records | None, module: str) -> dict | None:
     None where nothing was confirmed: the way back records the old version anew then."""
     if records is None:
         return None
-    recorded = records.provenance.get(module)
-    if not records.register.of(module) and (recorded is None or recorded.confirmation is None):
+    found = records.provenance.get(module)
+    if not records.register.of(module) and (found is None or found.confirmation is None):
         return None
-    if recorded is not None:
-        recorded = {
-            k: list(v) if isinstance(v, tuple) else v for k, v in asdict(recorded).items()
-        }
-    return {"provenance": recorded, "rows": [asdict(r) for r in records.register.of(module)]}
+    return recorded(records, module)
+
+
+def recorded(records: Records | None, module: str) -> dict | None:
+    """What is recorded of `module`, confirmed or not, as `Writer.restore` takes it: rows and
+    provenance exactly. None where the records cannot be read."""
+    if records is None:
+        return None
+    found = records.provenance.get(module)
+    if found is not None:
+        found = {k: list(v) if isinstance(v, tuple) else v for k, v in asdict(found).items()}
+    return {"provenance": found, "rows": [asdict(r) for r in records.register.of(module)]}
 
 
 @contextlib.contextmanager
@@ -1160,6 +1167,8 @@ def describe(review: Review) -> str:
             "module declares is read when the grant is recorded and again by every realm sync, "
             "and a grant it no longer allows stays inactive."
         )
+        if any(r.audience == service_grants.REGISTRY_AUDIENCE for r in review.requests):
+            lines.append(f"    Note: {service_grants.REGISTRY_NOTE}.")
     if o.images:
         lines.append("  images:")
         lines += [f"    {image}" for image in o.images]
