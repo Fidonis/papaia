@@ -982,6 +982,49 @@ def _declared_networks(config_dir: Path, repo_root: Path, name: str, project: st
     return found
 
 
+# The driver option that keeps the Docker host off an internal network: `internal: true`
+# alone leaves the host an address on it. Docker Engine knows it from 27.1.
+GATEWAY_ISOLATED = {"com.docker.network.bridge.gateway_mode_ipv4": "isolated"}
+_ISOLATED_SINCE = (27, 1)
+
+
+def _engine_version() -> tuple[int, ...] | None:
+    """The Docker Engine's version, None when it cannot be asked."""
+    from . import status  # status reads deployment state; imported where it is needed
+
+    try:
+        done = status.run_command(["docker", "version", "--format", "{{.Server.Version}}"], 15)
+    except OSError:
+        return None
+    if done.returncode != 0:
+        return None
+    match = re.match(r"(\d+)\.(\d+)", (done.stdout or "").strip())
+    return (int(match.group(1)), int(match.group(2))) if match else None
+
+
+def _link_network_body(link: ServiceLink, target: str, name: str) -> dict:
+    """The network of a link, as its add-on's override creates it: a bridge network without a
+    bridge name of its own, internal, without the host's gateway address, labelled with the
+    feature and the pair (`<module>:<add-on>`). An engine older than 27.1, which does not know
+    the driver option, gets none (a warning says the host keeps an address there); one that
+    cannot be asked gets it, the engines the core documents being newer."""
+    body: dict = {
+        "name": link.network, "driver": "bridge", "internal": True,
+        "labels": {LINK_LABEL: f"{target}:{name}"},
+    }
+    version = _engine_version()
+    if version is None or version >= _ISOLATED_SINCE:
+        body["driver_opts"] = dict(GATEWAY_ISOLATED)
+    else:
+        print(
+            f"WARNING: the link network of '{name}' keeps an address of the Docker host: the"
+            f" engine {'.'.join(map(str, version))} does not know the driver option"
+            " gateway_mode_ipv4 (Docker 27.1 or newer does)",
+            file=sys.stderr,
+        )
+    return body
+
+
 def _write_link_overrides(
     name: str, path: Path, links: Collection[ServiceLink], config_dir: Path, deployed: dict
 ) -> None:
@@ -998,10 +1041,7 @@ def _write_link_overrides(
         networks[link.network] = {}
         body = {
             "services": {link.service: {"networks": networks}},
-            "networks": {link.network: {
-                "name": link.network, "internal": True,
-                "labels": {LINK_LABEL: f"{target}:{name}"},
-            }},
+            "networks": {link.network: _link_network_body(link, target, name)},
         }
         out = link_override_path(config_dir, name, target)
         if not out.is_file():

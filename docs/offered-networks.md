@@ -160,8 +160,11 @@ module) offers no address on a network for it, and no add-on names one in
 audience an installed add-on serves is active, the core creates one internal network for the
 pair with two members, the module's component and the add-on's service
 ([ADR 0061](adr/0061-give-a-service-grant-a-network-of-its-own-between-a-modules-component-and-the-add-ons-service.md)).
-The add-on's override (`docker-compose.<add-on>-link-<module>.override.yml`) creates it, the
-module's is an optional offer override (`docker-compose.<module>-offer-<add-on>.override.yml`).
+The add-on's override (`docker-compose.<add-on>-link-<module>.override.yml`) creates it as a
+plain `bridge` network that is `internal` and has `gateway_mode_ipv4: isolated` (Docker 27.1 or
+newer; older engines keep the host's address on it and get a warning), labelled
+`de.fidonis.papaia.link: <module>:<add-on>`; the
+module's override is an optional offer override (`docker-compose.<module>-offer-<add-on>.override.yml`).
 The service must serve `https` under a name its `pki:` certificate covers, and its name must
 be no name of another server of the module or the core. Without an active grant neither file
 is written; `start` disconnects a running container from a link network no override names any

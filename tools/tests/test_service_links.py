@@ -29,6 +29,15 @@ LINK = gen_override.resolve_app_network(
 )
 
 
+REAL_ENGINE_VERSION = gen_override._engine_version
+
+
+@pytest.fixture(autouse=True)
+def _engine(monkeypatch):
+    """The generated network does not depend on the Docker Engine of the machine."""
+    monkeypatch.setattr(gen_override, "_engine_version", lambda: (27, 5))
+
+
 def _flow_manifest() -> dict:
     return {"name": "papaia-flow", "exposes": _flow(_account(audiences=[])).exposes}
 
@@ -98,10 +107,12 @@ def test_an_active_grant_creates_a_network_of_two_members(tmp_path, capsys):
     addon_side, module_side = _generate(_world(tmp_path))
     mine = yaml.safe_load(addon_side.read_text())
     assert mine["services"] == {"mcp": {"networks": {"default": {}, LINK: {}}}}
-    # Created by the core for the pair: internal, labelled, no fixed address, no range.
+    # Created by the core for the pair: a plain bridge network, internal and without the
+    # host's gateway address, labelled `<module>:<add-on>`, no fixed address, no range.
     assert mine["networks"] == {LINK: {
-        "name": LINK, "internal": True,
+        "name": LINK, "driver": "bridge", "internal": True,
         "labels": {gen_override.LINK_LABEL: "papaia-flow:paperless"},
+        "driver_opts": {"com.docker.network.bridge.gateway_mode_ipv4": "isolated"},
     }}
     theirs = yaml.safe_load(module_side.read_text())
     # The module's component keeps what it has (its fixed address) and gains the network.
@@ -341,3 +352,30 @@ def test_the_drift_check_matches_generated_link_files_by_their_names():
     # An add-on called `foo-link-bar` is no link of `foo`, although `foo` is installed too.
     assert not known("docker-compose.foo-link-bar.override.yml", "foo", "foo-link-bar")
     assert known("docker-compose.foo-link-baz.override.yml", "foo", "foo-link-bar")
+
+
+@pytest.mark.parametrize(
+    ("version", "option"),
+    [((27, 1), True), ((28, 0), True), (None, True), ((26, 1), False)],
+)
+def test_the_gateway_option_is_set_where_the_engine_knows_it(
+    tmp_path, capsys, monkeypatch, version, option
+):
+    monkeypatch.setattr(gen_override, "_engine_version", lambda: version)
+    addon_side, _ = _generate(_world(tmp_path))
+    body = yaml.safe_load(addon_side.read_text())["networks"][LINK]
+    assert ("driver_opts" in body) is option
+    assert body["internal"] is True and body["driver"] == "bridge"
+    assert ("keeps an address of the Docker host" in capsys.readouterr().err) is (not option)
+
+
+def test_the_engine_version_is_read_from_docker(monkeypatch):
+    from lib import status
+
+    class Done:
+        returncode, stdout = 0, "27.5.1\n"
+
+    monkeypatch.setattr(status, "run_command", lambda *_a: Done())
+    assert REAL_ENGINE_VERSION() == (27, 5)
+    Done.returncode = 1
+    assert REAL_ENGINE_VERSION() is None

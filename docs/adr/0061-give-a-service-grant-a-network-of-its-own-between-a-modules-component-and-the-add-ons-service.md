@@ -52,8 +52,11 @@ audience.
 - The name is derived from both module names and a digest of them
   (`${PAPAIA_PROJECT:-papaia}-link-<x>-<y>-<digest>`), cut to a length Docker takes, so two
   pairs never share a network.
-- Y's override (`docker-compose.<Y>-link-<X>.override.yml`) creates the network (internal, no
-  fixed addresses, no range of its own) and puts Y's service on it besides the networks it
+- Y's override (`docker-compose.<Y>-link-<X>.override.yml`) creates the network (a plain `bridge`
+  network, internal, with the driver option `com.docker.network.bridge.gateway_mode_ipv4:
+  isolated` so the Docker host has no address on it, labelled `de.fidonis.papaia.link:
+  <module>:<add-on>`; no fixed addresses, no range of its own; an engine older than 27.1, which
+  does not know the option, gets none and a warning says the host keeps an address) and puts Y's service on it besides the networks it
   has. The core's subnet pool gives it a block like any network an add-on's project creates
   (`PAPAIA_SUBNET_POOL`), so it cannot meet the fixed addresses of the module.
 - X's override (`docker-compose.<X>-offer-<Y>.override.yml`, the offer override of ADR 0027,
