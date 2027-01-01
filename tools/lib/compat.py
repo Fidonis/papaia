@@ -192,6 +192,11 @@ ADDON_API_GENERATIONS: dict[int, str] = {
         " operator names exact hosts for the add-on's allow list"
         " (`security/egress-operator-hosts.yaml`, port 443; ADR 0054, docs/egress.md)"
     ),
+    34: (
+        "`client_keys` for the tool server clients `mcp-paperless` and `mcp-espocrm`: with an"
+        " approved pairing to `papaia-prefs` the tool server exchanges a token it received for"
+        " one that reads the person's preferences (ADR 0046, docs/architecture.md)"
+    ),
 }
 
 # Manifest keys that need a core of at least this generation. A core below it

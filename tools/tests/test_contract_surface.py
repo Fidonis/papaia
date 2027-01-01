@@ -187,7 +187,12 @@ _SURFACE_CHANGED = (
 # Gen 33 (additive): `networks.egress.operator_hosts`, the frames inside which the operator sets
 # exact egress hosts of the add-on (lib/egress.py, ADR 0054). A core below 33 refuses the field
 # as unknown and stops the render of the exit, so it is in GENERATION_FEATURES.
-ADDON_API_WINDOW = (1, 33)
+# Gen 34 (additive, no manifest key): `client_keys` may declare the key of the tool server
+# clients `mcp-paperless` and `mcp-espocrm`, which the realm sync then sets up to exchange a
+# received token for one that reads preferences (ADR 0046). The realm sync of a core below 34
+# refuses the whole run over such a declaration, so the add-on declares addon_api 34 and no
+# older generation, and the gate refuses it there.
+ADDON_API_WINDOW = (1, 34)
 
 # The binding meaning of every generation the core serves. Changing a line here is a
 # contract change, not a wording fix.
@@ -328,6 +333,11 @@ ADDON_API_GENERATIONS = {
         "`networks.egress.operator_hosts`: frames of the form `*.<suffix>` inside which the"
         " operator names exact hosts for the add-on's allow list"
         " (`security/egress-operator-hosts.yaml`, port 443; ADR 0054, docs/egress.md)"
+    ),
+    34: (
+        "`client_keys` for the tool server clients `mcp-paperless` and `mcp-espocrm`: with an"
+        " approved pairing to `papaia-prefs` the tool server exchanges a token it received for"
+        " one that reads the person's preferences (ADR 0046, docs/architecture.md)"
     ),
 }
 

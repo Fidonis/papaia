@@ -444,7 +444,7 @@ def _manifest(frames=(FRAME,)) -> dict:
 
 def test_the_frame_belongs_to_generation_33():
     assert compat.GENERATION_FEATURES["networks.egress.operator_hosts"] == 33
-    assert compat.resolve_addon_api_window(REPO) == (1, 33)
+    assert compat.resolve_addon_api_window(REPO)[1] >= 33
     assert 33 in compat.ADDON_API_GENERATIONS
 
 
