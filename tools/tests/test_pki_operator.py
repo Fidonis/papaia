@@ -49,6 +49,9 @@ def install(tmp_path: Path) -> dict[str, Path]:
         {"name": "studio-db", "uid": 999, "server": {"dns": ["studio-db"]}},
         {"name": "studio-worker", "uid": 10001, "client": True},
     ]}})  # fmt: skip
+    _write_yaml(addon / "docker-compose.yml", {"services": {
+        "studio-gateway": {}, "studio-db": {}, "studio-worker": {},
+    }})
     config = tmp_path / "config"
     config.mkdir()
     (config / ".env").write_text(

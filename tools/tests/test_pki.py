@@ -63,6 +63,9 @@ def install(tmp_path: Path) -> dict[str, Path]:
     )
     addon = tmp_path / "addons" / "studio"
     _write_yaml(addon / "papaia-app.yaml", {"name": "studio", "pki": STUDIO_PKI})
+    _write_yaml(addon / "docker-compose.yml", {"services": {
+        "studio-gateway": {}, "studio-db": {}, "studio-worker": {},
+    }})
     config = tmp_path / "config"
     config.mkdir()
     (config / ".env").write_text(
@@ -603,3 +606,166 @@ def test_the_shipped_core_requests_are_valid_and_follow_their_profiles():
         "core/papaia-replay": (("papaia-replay",), False),
     }
     assert off == []
+
+
+# ── an add-on holds certificates for its own names only ─────────────────────
+
+
+def _asks(*names: str, service: str = "gateway") -> dict:
+    return {"services": [{"name": service, "uid": 1, "server": {"dns": list(names)}}]}
+
+
+@pytest.mark.parametrize(
+    "name", ["qdrant-mcp-tls", "flow-ingress", "provider-link", "papaia-audit"]
+)
+def test_an_add_on_gets_no_server_certificate_for_the_name_of_another_service(name):
+    with pytest.raises(pki.PkiError, match="is not a name of add-on 'acme'"):
+        pki.parse_request(_asks(name), "acme", "acme/papaia-app.yaml", addon=True)
+
+
+@pytest.mark.parametrize(
+    "names",
+    [["gateway"], ["acme"], ["acme-api"], ["gateway.acme.internal"], ["gateway", "acme-api"]],
+)
+def test_an_add_on_may_ask_for_its_own_names(names):
+    found = pki.parse_request(_asks(*names), "acme", "acme/papaia-app.yaml", addon=True)
+    assert [r.dns for r in found] == [tuple(names)]
+
+
+def test_the_names_of_another_service_of_the_same_add_on_are_its_own():
+    block = {"services": [
+        {"name": "web", "uid": 1, "server": {"dns": ["web", "db"]}},
+        {"name": "db", "uid": 1, "server": {"dns": ["db"]}},
+    ]}
+    assert [r.dns for r in pki.parse_request(block, "acme", "x", addon=True)] == [
+        ("web", "db"), ("db",)
+    ]
+
+
+def test_the_rule_is_for_add_ons_the_core_asks_for_names_of_its_own():
+    found = pki.parse_request(_asks("qdrant-mcp-tls"), "core", "src/x/pki.yaml")
+    assert found[0].dns == ("qdrant-mcp-tls",)
+
+
+def test_the_install_refuses_such_a_request_as_a_manifest_error():
+    why = pki.addon_refusal("acme", {"pki": _asks("flow-ingress")}, {})
+    assert why and "is not a name of add-on 'acme'" in why
+
+
+# ── the names come from the compose file and are never ones another server holds ─
+
+
+def _folder(install, compose: dict, pki_block: dict, name: str = "paperless") -> Path:
+    folder = install["addon"].parent / name
+    _write_yaml(folder / "papaia-app.yaml", {"name": name, "pki": pki_block})
+    _write_yaml(folder / "docker-compose.yml", {"services": {n: {} for n in compose}})
+    return folder
+
+
+def _refusal(install, folder: Path, name: str = "paperless") -> str | None:
+    manifest = yaml.safe_load((folder / "papaia-app.yaml").read_text())
+    return pki.addon_refusal(
+        name, manifest, {}, addon_path=folder, config_dir=install["config"],
+        repo_root=install["repo"],
+    )
+
+
+def _block(name: str, dns: list[str]) -> dict:
+    return {"services": [{"name": name, "uid": 1, "server": {"dns": dns}}]}
+
+
+def test_a_request_for_a_service_the_compose_file_does_not_declare_is_refused(install):
+    # The name is the add-on's own choice in the block; the compose file says what it runs.
+    folder = _folder(install, ["mcp"], _block("qdrant-mcp-tls", ["qdrant-mcp-tls"]))
+    assert "is no service of the add-on's compose file" in _refusal(install, folder)
+
+
+def test_a_compose_service_named_like_a_core_service_is_refused(install):
+    core = install["repo"] / "src" / "docker-compose.yml"
+    _write_yaml(core, {"services": {"keycloak": {}, "qdrant-mcp-tls": {}}})
+    for name in ("keycloak", "qdrant-mcp-tls"):
+        folder = _folder(install, [name], _block(name, [name]))
+        assert "name of a service of the core or of another module" in _refusal(install, folder)
+
+
+def test_the_names_of_the_core_pki_and_of_other_add_ons_are_taken(install):
+    # papaia-lifecycle is asked for by the core's own request file; studio-db is a service of
+    # another installed add-on.
+    for name in ("papaia-lifecycle", "studio-db"):
+        folder = _folder(install, [name], _block(name, [name]))
+        assert "name of a service of the core or of another module" in _refusal(install, folder)
+
+
+def test_a_dns_name_of_another_server_is_refused_although_the_service_is_its_own(install):
+    folder = _folder(install, ["mcp"], _block("mcp", ["mcp", "studio-db"]))
+    assert "is not a name of add-on 'paperless'" in _refusal(install, folder)
+
+
+def test_an_add_on_with_its_own_names_passes(install):
+    folder = _folder(install, ["mcp", "db"], {"services": [
+        {"name": "mcp", "uid": 1, "server": {"dns": ["mcp", "paperless-api"]}},
+        {"name": "db", "uid": 1, "server": {"dns": ["db"]}},
+    ]})
+    assert _refusal(install, folder) is None
+
+
+def test_the_issuance_judges_the_request_again_and_leaves_that_add_on_out(install):
+    """A manifest that passed the install, whose name is taken afterwards, is not issued; the
+    core's request and every other add-on go on."""
+    _write_yaml(install["repo"] / "src" / "docker-compose.yml", {"services": {"studio-db": {}}})
+    result = _issue(install)
+    assert not any(label.startswith("studio/") for label in result.issued)
+    assert "core/papaia-lifecycle" in result.issued
+    assert any("studio/studio-db: not issued" in w and "name of a service of the core" in w
+               for w in result.warnings)
+    assert not (pki.pki_dir(install["config"]) / "studio").exists()
+
+
+def test_a_request_held_back_keeps_the_files_it_has(install):
+    _issue(install)
+    root = pki.pki_dir(install["config"])
+    before = (root / "studio" / "studio-db" / "tls.crt").read_bytes()
+    # A core update brings a service named like one the add-on holds a certificate for.
+    _write_yaml(install["repo"] / "src" / "docker-compose.yml", {"services": {"studio-db": {}}})
+    result = _issue(install)
+    assert result.removed == [] and result.issued == [] and result.renewed == []
+    assert (root / "studio" / "studio-db" / "tls.crt").read_bytes() == before
+    assert any("studio/studio-gateway: not issued" in w for w in result.warnings)
+
+
+def test_a_malformed_request_still_stops_the_issuance(install):
+    manifest = {"name": "studio", "pki": {"services": [{"name": "studio-db", "bogus": 1}]}}
+    _write_yaml(install["addon"] / "papaia-app.yaml", manifest)
+    with pytest.raises(pki.PkiError, match="bogus"):
+        pki.collect(install["config"], install["repo"])
+
+
+def test_the_newcomer_gives_way_to_a_certificate_request_already_held(install):
+    # `studio` holds a request for studio-db; a later add-on with a service of that name is
+    # refused at the install, and the message names both.
+    folder = _folder(install, ["studio-db"], {"services": []})
+    manifest = yaml.safe_load((folder / "papaia-app.yaml").read_text())
+    why = pki.addon_refusal(
+        "paperless", manifest, {}, addon_path=folder, config_dir=install["config"],
+        repo_root=install["repo"], newcomer=True,
+    )
+    assert why and "service 'studio-db' of add-on 'paperless'" in why and "add-on 'studio'" in why
+    plain = _folder(install, ["api"], {"services": []}, name="other")
+    assert pki.newcomer_refusal("other", plain, install["config"], install["repo"]) is None
+
+
+def test_a_compose_service_of_the_core_request_names_the_core(install):
+    folder = _folder(install, ["papaia-lifecycle"], {"services": []}, name="late")
+    why = pki.newcomer_refusal("late", folder, install["config"], install["repo"])
+    assert why and "of the core" in why
+
+
+@pytest.mark.parametrize("name", ["papaia", "audit", "connect", "keycloak"])
+def test_the_namespace_rules_keep_an_add_on_off_the_names_of_the_core(name):
+    """The prefix and label forms rest on this: no add-on is called like the core."""
+    from lib import name_layers
+
+    repo = Path(__file__).resolve().parents[2]
+    assert name_layers.namespace_failure(
+        name, name_layers.platform(), name_layers.core_reserved(repo)
+    ) is not None

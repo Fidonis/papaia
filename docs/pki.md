@@ -156,6 +156,28 @@ pki:
 
 An add-on's `client` is `true` or `false` only.
 
+An add-on requests certificates for the services of its own compose file: the `name` of each
+entry is a service there. Neither that name nor a `server.dns` name is one that the core's PKI
+requests, the core's compose files, the core's catalogue or another installed module or
+add-on holds. A `server.dns` name is also its own: the name of a service of its compose file,
+its own name, a name that starts with `<add-on>-`, or one with the add-on's name as a label
+below the first (`gateway.<add-on>.internal`). Anything else is refused at `addon install`
+and at every issue (`start`, `addon start`, `addon upgrade`) as a manifest error: a
+certificate of the platform CA proves the name of a service, and an add-on must not hold one
+for the name of a core service or of another module.
+
+The add-on that comes later gives way. `addon install` and `addon upgrade` refuse an add-on
+when a service of its compose file has the name of a certificate request of the core or of an
+add-on already installed, and say which; an add-on that holds a certificate is so never
+refused because of a later one. The same name can still come in afterwards, for example with
+an update of the core. Then the run that issues certificates leaves out that add-on alone: a
+warning names each of its requests (`<add-on>/<service>: not issued: ...`), nothing of it is
+issued or renewed, every other request goes on, and the core's own never gives way. What the
+PKI wrote for that add-on earlier stays on disk until it expires or the operator removes it
+(`papaia-ctl pki purge` takes every certificate of the installation); rename the service and
+run `papaia-ctl start` to issue again. Of an add-on's compose file only `docker-compose.yml` is
+read: a service it brings in through `include` does not count as its own or as taken.
+
 ## What a service gets
 
 ```
