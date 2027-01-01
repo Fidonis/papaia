@@ -1315,6 +1315,10 @@ the same or another account name (the revocation binds to the add-on and the aud
 keeps the revoked rows, the uninstall removes all. An audience served by the core is grantable
 only if it is on a short list in the code (`papaia-connect`, `papaia-prefs`).
 
+While a grant is active for an audience an installed add-on serves over https, and the
+account belongs to a module with a component that calls services, the core creates a network of
+its own for the pair with those two members (ADR 0061, `docs/offered-networks.md`).
+
 `papaia-ctl doctor` checks that every pairing of the installed suite is recorded. A grant has no
 list in the signed bill of materials to compare with, so `doctor` shows none;
 `papaia-ctl service-grant list` is the view of the grants, and `realm sync` names each one it

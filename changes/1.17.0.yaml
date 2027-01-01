@@ -53,3 +53,15 @@ entries:
       audience in its manifest; `addon install`, `upgrade` and `rollback` show the request
       with the names and record it when they are confirmed, where they refused every
       foreign audience before. Nothing changes without a grant.
+  - id: core.service-grant-link-network
+    kind: info
+    title: A granted add-on service gets a network of its own with the calling module
+    explanation: >
+      With a service grant from an account of a module that calls other services over a
+      component of its own (the workflow module) to an audience an installed add-on serves,
+      the core creates an internal network for the pair at the next `papaia-ctl start`, with
+      two members: the module's component and the add-on's service, provided it serves https
+      under a name its certificate covers. Nothing is shared with the module's other
+      components. Without a grant nothing changes. An add-on's `pki:` request may name only
+      services of its compose file that no core or other module service carries, and DNS names
+      of its own; another name is refused at `addon install`.

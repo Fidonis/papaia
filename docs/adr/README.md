@@ -79,6 +79,7 @@ See [`0000-template.md`](./0000-template.md).
 | [0058](./0058-apply-the-erasure-journal-of-the-search-server-from-the-host.md) | Apply the erasure journal of the search server from the host | Proposed | 2026-12-31 |
 | [0059](./0059-run-a-second-exit-on-the-node-of-a-remote-model-gateway.md) | Run a second exit on the node of a model gateway away from the controller | Proposed | 2027-01-01 |
 | [0060](./0060-let-the-operator-grant-a-service-account-an-audience-another-module-serves.md) | Let the operator grant a service account an audience another module serves | Proposed | 2027-01-01 |
+| [0061](./0061-give-a-service-grant-a-network-of-its-own-between-a-modules-component-and-the-add-ons-service.md) | Give a service grant a network of its own between a module's component and the add-on's service | Proposed | 2027-01-01 |
 
 ## Reserved numbers
 
