@@ -18,7 +18,7 @@ from pathlib import Path
 import pytest
 import yaml
 
-from lib import me_area
+from lib import me_area, reporting
 from lib import pairing_approval as pa
 from lib import realm_sync as rs
 from tests.realm_fake import FakeRealm
@@ -578,6 +578,16 @@ def test_keys_apply_says_when_a_reader_has_to_be_taken_back(tmp_path, connected,
     assert "still set up to read preferences" in said and "realm sync" in said
     assert ("not used" in said) == (cause == "key refused")
     assert connected.by_client_id(PAPERLESS) == reader  # only `realm sync` takes it back
+
+
+def test_the_checklist_for_an_external_provider_states_the_limits_of_a_reader(tmp_path):
+    config_dir, repo_root = _installation(tmp_path, [PAIRED])
+    head, *limits = reporting._prefs_pairing_lines(config_dir, repo_root)
+    assert head == f"token exchange '{PAPERLESS}' -> 'papaia-prefs' (r)"
+    text = " ".join(line.strip() for line in limits)
+    for limit in ("private_key_jwt", "service account or refresh token", "'sid'",
+                  "names the server", "paired with the server", "'papaia-prefs'"):
+        assert limit in text
 
 
 def test_keys_apply_rotates_only_a_client_the_sync_has_set_up(tmp_path, connected, capsys):

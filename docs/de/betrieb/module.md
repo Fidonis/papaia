@@ -145,7 +145,8 @@ einer Person, das der Chat oder ein mit dem Server gekoppelter Client ausgestell
 und das den Server als Ziel nennt, und nur in ein Token für `papaia-prefs`.
 `papaia-ctl pairing revoke --client=mcp-paperless --audience=papaia-prefs` nimmt das Recht mit
 dem nächsten Realm-Sync zurück. Bei einem externen Identitätsanbieter setzt der Kern keine dieser
-Grenzen: Richten Sie den Tausch dort mit denselben Einschränkungen ein.
+Grenzen: Richten Sie den Tausch dort mit denselben Einschränkungen ein; die Checkliste von
+`papaia-ctl setup` nennt sie.
 
 Das Verbindungsregister wird wie die anderen optionalen Module ein- und ausgeschaltet: mit
 `papaia-ctl setup --connect` / `--no-connect` oder im Manager unter Einstellungen > Module. Bei
