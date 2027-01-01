@@ -487,20 +487,23 @@ def holders(
     repo_root: Path,
     exclude: str = "",
     *,
+    server_only: bool = False,
     earlier_only: bool = False,
 ) -> dict[str, str]:
     """The names something already holds a certificate request for, with who: the core's own
     PKI requests (whichever profile is on) and those of every other installed add-on
-    (`_installed`; `exclude` is the add-on itself)."""
+    (`_installed`; `exclude` is the add-on itself). `server_only`: only the names of requests
+    that ask for a server certificate, the names a client of the platform trusts a server
+    for; a request for a client certificate alone names a client, not a server."""
     found: dict[str, str] = {}
     for path in sorted((repo_root / "src").rglob(CORE_REQUEST_FILE)):
         doc = _safe_yaml(path)
         block = doc.get("pki") if isinstance(doc, dict) else None
-        for name in sorted(_requested_names(block)):
+        for name in sorted(_requested_names(block, server_only)):
             found.setdefault(name, "the core")
     for other, folder in _installed(config_dir, repo_root, exclude, earlier_only):
         manifest, _ = deployment.load_addon_manifest(folder)
-        for name in sorted(_requested_names((manifest or {}).get("pki"))):
+        for name in sorted(_requested_names((manifest or {}).get("pki"), server_only)):
             found.setdefault(name, f"add-on '{other}'")
     return found
 
@@ -545,16 +548,19 @@ def taken_names(
 def newcomer_refusal(
     name: str, addon_path: Path, config_dir: Path, repo_root: Path
 ) -> str | None:
-    """Why a service of the add-on being installed or upgraded cannot be: its name is the one
-    of a certificate request of the core or of another installed add-on. The newcomer gives
-    way, so an add-on that holds a certificate is never refused because of a later one."""
-    held = holders(config_dir, repo_root, name)
+    """Why a service of the add-on being installed or upgraded cannot be: its name is one
+    the core or another installed add-on holds a server certificate request for. The newcomer
+    gives way, so an add-on that holds a certificate is never refused because of a later one.
+    A service named like a request for a client certificate alone is no conflict: the name
+    of a client is not one a server is trusted for. What the add-on may ask for under such a
+    name is a separate rule (`parse_request`: none of the names taken)."""
+    held = holders(config_dir, repo_root, name, server_only=True)
     for service in sorted(compose_services(addon_path) or ()):
         if service in held:
             return (
-                f"service '{service}' of add-on '{name}' has the name of a certificate request "
-                f"of {held[service]}; an add-on installed or upgraded later gives way, so "
-                f"rename the service (docs/pki.md)"
+                f"service '{service}' of add-on '{name}' has the name of a server certificate "
+                f"request of {held[service]}; an add-on installed or upgraded later gives way, "
+                f"so rename the service (docs/pki.md)"
             )
     return None
 
@@ -566,16 +572,19 @@ def _safe_yaml(path: Path) -> object:
         return None
 
 
-def _requested_names(block: object) -> set[str]:
-    """The service names and DNS names a `pki:` block asks for, read without judging it."""
+def _requested_names(block: object, server_only: bool = False) -> set[str]:
+    """The service names and DNS names a `pki:` block asks for, read without judging it;
+    with `server_only` those of the requests for a server certificate."""
     found: set[str] = set()
     services = block.get("services") if isinstance(block, dict) else None
     for entry in services if isinstance(services, list) else ():
         if not isinstance(entry, dict):
             continue
+        server = entry.get("server")
+        if server_only and not isinstance(server, dict):
+            continue
         if isinstance(entry.get("name"), str):
             found.add(entry["name"])
-        server = entry.get("server")
         names = server.get("dns") if isinstance(server, dict) else None
         found |= {n for n in names if isinstance(n, str)} if isinstance(names, list) else set()
     return found

@@ -852,6 +852,60 @@ def test_a_dns_name_the_rule_refuses_holds_that_add_on_not_the_run(install):
                for w in result.warnings)
 
 
+# ── the catalog add-on qdrant-ingest and the names of the core's clients ────
+
+
+def _rag_core(install) -> None:
+    """The core's request file of the search server as it ships, and its services."""
+    real = Path(__file__).resolve().parents[2] / "src" / "ai" / "rag"
+    target = install["repo"] / "src" / "ai" / "rag"
+    target.mkdir(parents=True)
+    (target / "pki.yaml").write_text((real / "pki.yaml").read_text(encoding="utf-8"))
+    _write_yaml(target / "docker-compose.yml", {"services": {
+        n: {} for n in ("qdrant-mcp", "qdrant-ingest", "qdrant-ingest-tika", "qdrant-ingest-tls")
+    }})
+
+
+def _qdrant_ingest(install, block: dict | None) -> Path:
+    """The add-on of the catalog: the services `qdrant-ingest` and `qdrant-ingest-tika`, and no
+    request of its own."""
+    folder = install["addon"].parent / "qdrant-ingest"
+    manifest = {"name": "qdrant-ingest", **({"pki": block} if block else {})}
+    _write_yaml(folder / "papaia-app.yaml", manifest)
+    _write_yaml(folder / "docker-compose.yml", {"services": {
+        "qdrant-ingest": {}, "qdrant-ingest-tika": {},
+    }})
+    return folder
+
+
+def test_the_catalog_add_on_named_like_a_client_of_the_core_can_be_installed(install):
+    _rag_core(install)
+    folder = _qdrant_ingest(install, None)
+    why = pki.addon_refusal(
+        "qdrant-ingest", {"name": "qdrant-ingest"}, {}, addon_path=folder,
+        config_dir=install["config"], repo_root=install["repo"], newcomer=True,
+    )
+    assert why is None
+    assert pki.newcomer_refusal("qdrant-ingest", folder, install["config"], install["repo"]) is None
+
+
+def test_the_name_of_a_client_of_the_core_is_still_no_name_for_an_add_on_request(install):
+    """The core's own `qdrant-ingest` asks for a client certificate with `CN=qdrant-ingest`,
+    by which the connection registry knows it; an add-on with a service of that name must not
+    obtain one, or it would pass for the core's ingester."""
+    _rag_core(install)
+    block = {"services": [{"name": "qdrant-ingest", "uid": 1, "client": True}]}
+    folder = _qdrant_ingest(install, block)
+    why = pki.addon_refusal(
+        "qdrant-ingest", {"name": "qdrant-ingest", "pki": block}, {}, addon_path=folder,
+        config_dir=install["config"], repo_root=install["repo"], newcomer=True,
+    )
+    assert why and "name of a service of the core" in why
+    servers = pki.holders(install["config"], install["repo"], server_only=True)
+    assert "qdrant-ingest-tls" in servers and "qdrant-ingest" not in servers
+    assert "qdrant-ingest" in pki.holders(install["config"], install["repo"])
+
+
 # ── only installed add-ons hold names ───────────────────────────────────────
 
 
