@@ -462,6 +462,8 @@ _AGENTGATEWAY_INPUTS = (
     "ai/model-guard",
     "infra/memory/gateway",
     "ai/litellm/model-routes.json",
+    # The allow list of the exit on that node (topology.exit_node).
+    "infra/egress/egress.json",
     f"overrides/{topology.AGENTGATEWAY_NODE_OVERRIDE}",
 )
 

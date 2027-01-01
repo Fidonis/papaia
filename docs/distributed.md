@@ -34,6 +34,10 @@ system. Every other node is reached over SSH and holds only what its own service
 | `smtp` | the mail relay | anywhere (best with `keycloak`) |
 | `manager` | papaia-manager | on the controller |
 
+`papaia-egress`, the [single exit](egress.md), is not placed: it runs on the controller, and a
+second time on the node of a model gateway away from it while a
+[declared inference host](#a-declared-inference-host) is a route.
+
 Two presets cover the common split into an edge node and an internal node:
 
 - `dmz-split` — Nginx Proxy Manager, Keycloak, the mail relay and the model gateway at the edge.
@@ -215,12 +219,37 @@ gateway has its own database, so what one recorded is not in the other.
 - `person export`, `person erase` and the platform halt run on a single host only.
 - The audit rows of a gateway on another node than the controller reach no `papaia-audit`: they
   wait on that node ([model-gateway.md](model-gateway.md#refusal-above-the-route-class)).
-- A [declared inference host](model-gateway.md#an-inference-host-of-your-own) works only while
-  the gateway runs on the controller, and the hosted test model is not available.
+- The hosted test model is not available.
 - `papaia-replay` can delete in the gateway only where Keycloak and the gateway both run on the
   controller ([replay.md](replay.md#distributed-installations)).
 - A memory service (Mein Bereich) on a node where nothing else calls the gateway has no route to
   a model. In the presets it shares its node with other callers of models.
+
+### A declared inference host
+
+A route to a [declared inference host](model-gateway.md#an-inference-host-of-your-own) works on
+whichever node the gateway runs. With the gateway on the controller it leaves through the exit
+there. With the gateway on another node, as in the presets, that node runs a `papaia-egress` of
+its own ([ADR 0059](adr/0059-run-a-second-exit-on-the-node-of-a-remote-model-gateway.md)): the
+only way the gateway there has to the declared hosts, and to nothing else. Its configuration
+holds the source of the gateway, the protected hosts and the corporate proxy (with its password
+file where the proxy names a user), and no source of an add-on or of another service. The node's
+bundle carries it together with the trust bundle; `start` starts the exit, and removes it again
+once the route is gone.
+
+- The node of the gateway needs the connection to the model server, or to the corporate proxy
+  in front of it, not the controller. `topology firewall` names that node.
+- Run `papaia-ctl start` after a change of the declared hosts, of the protected hosts or of
+  the corporate proxy: it hands the node the new configuration.
+- After importing a company CA (`papaia-ctl setup --ca-bundle=FILE`), `start` hands the node
+  the new trust bundle; restart the gateway's container there (`docker restart <container>`),
+  which reads it at its start.
+- The exit there resolves the protected hosts with the DNS of that node: list them by their
+  addresses too (`security/protected-hosts.yaml`).
+- The audit lines of that exit are in the log of its container on that node
+  ([egress.md](egress.md#audit)).
+- `papaia-ctl doctor` asks the declared hosts from that node and shows its answer under
+  `model_endpoints`, with the node named.
 
 ## Setting it up
 
@@ -281,13 +310,12 @@ This lists every connection between the nodes. For `dmz-split`:
 
 While a model route goes to a [declared inference
 host](model-gateway.md#an-inference-host-of-your-own), the list also holds one row per host and
-port, from the controller to the model server (row K-20 of the
-[communication matrix](network.md), through `papaia-egress`). Where the exit reaches such a host
-through the corporate proxy (`PAPAIA_EGRESS_UPSTREAM_PROXY`), the list holds the row from the
-controller to the proxy (K-18), and the row of the model server names the corporate proxy as its
-source. Such a route needs the model gateway on the controller node, so neither preset allows
-it. A command that writes the node bundles without rendering (`node add`, `addon start`) stops
-while the rendered route is still there and the topology places the gateway on another node.
+port, from the node of the model gateway to the model server (row K-20 of the
+[communication matrix](network.md), through the [`papaia-egress` on that
+node](#a-declared-inference-host)). Where the exit reaches such a host through the corporate
+proxy (`PAPAIA_EGRESS_UPSTREAM_PROXY`), the list holds the row from that node to the proxy
+(K-18), and the row of the model server names the corporate proxy as its source. In the presets
+these are connections of the node `edge`.
 
 With the profile `me` on as well, the internal node's link to the edge also carries
 `smtp-relay:587`: the test message by mail of Mein Bereich, which runs on the controller.
@@ -552,8 +580,7 @@ Keep the backup directory off the controller (a mount from elsewhere), or it is 
 - Rolling upgrades are not supported. All nodes move together, and the installation is down for
   the duration.
 - A model server outside the stack is a route only through a [declared inference
-  host](model-gateway.md#an-inference-host-of-your-own) and only while the model gateway runs on
-  the controller node; the hosted test model is not available.
+  host](#a-declared-inference-host); the hosted test model is not available.
 - One model gateway only; what neither offers is listed under
   [The model gateway](#the-model-gateway).
 
