@@ -181,7 +181,8 @@ render it; the running proxy applies it within five seconds of the render.
 
 `$PAPAIA_CONFIG_DIR/security/egress-internal-targets.yaml` is created empty on the first
 render. An entry opens address ranges inside the company network for the add-ons it names.
-Four services of the stack are sources of their own and are named the same way: `papaia-audit`
+Four services of the stack are sources of their own and are named the same way (the connection
+registry, `papaia-connect`, is a fifth and takes no range: [below](#the-connection-registry)): `papaia-audit`
 for an internal SIEM target ([audit.md](audit.md)), `lifecycle` for a directory at a
 private address in the status sync of the federation
 ([federation.md](federation.md#the-directory-at-a-private-address)), `litellm` for a declared
@@ -276,6 +277,58 @@ name only and goes on to the corporate proxy ([Corporate proxy](#corporate-proxy
 reaches the names listed and no others in the frame. Reasoning and alternatives:
 [ADR 0054](adr/0054-let-the-operator-set-exact-egress-hosts-inside-a-frame-the-add-on-declares.md).
 
+## The connection registry
+
+While the profile `connect` runs on the host, the registry is the source `papaia-connect`
+([Connection registry](../README.md#connection-registry-connect)). Its allow list is empty. It
+holds exactly one entry, `login.microsoftonline.com:443`, while `CONNECT_M365_PERSONS=direct`
+is set in `infra/connect/.env`. That variable is a switch of the installation that only the core
+reads (the registry's image does not read it and does not get it): it says that the registry is
+set to redeem the tokens of persons at the tenant's
+token endpoint itself. The core cannot read the targets stored in the registry's database, so
+this setting is what it follows. The operator can add no other host, `RAG_INGEST_EGRESS_ALLOW`
+does not apply to it, and a range opened for `papaia-connect` in `egress-internal-targets.yaml`
+is not used. The protected hosts win, as for every source.
+
+`papaia-ctl` writes `overrides/docker-compose.connect-net.override.yml`: the registry and the
+proxy share the internal network `<project>-papaia-connect-egress` (alias
+`egress-papaia-connect`) and nothing else is on it. The proxy is never put on
+`papaia-connect-net`, where Mein Bereich, the manager and the add-ons that attach the registry
+would share its allow list.
+
+`papaia-connect-net` has a route out only because the registry reads the signing keys of the
+identity provider's public address through the host. The override closes that route (the
+network becomes `internal`, the registry gets `HTTPS_PROXY` and `NO_PROXY`, Keycloak joins the
+network, and the registry's key address is set to `OIDC_JWKS_URL`) only where all of this holds:
+
+- the pinned registry image reads the key address named in ADR 0055 (`src/infra/connect/service-env.json`
+  lists it; the image pinned today does not, so the network stays routed);
+- the bundled identity provider runs on this host (`AUTH_PROVIDER=internal_keycloak`);
+- the installation has a key address (`OIDC_JWKS_URL` in the root `.env` is not empty);
+- the master key is held inside the host (`CONNECT_KEY_PROVIDER` is `file`, `pkcs11` or unset;
+  `openbao` or any other value leaves the route open).
+
+The core checks these and nothing more. It cannot know whether the registry's redeemer uses
+the proxy: the redeemer reaches Microsoft only if the registry takes an explicit proxy
+setting (today it ignores the environment's); otherwise redeeming fails closed once the route
+is closed. So the boundary holds only with a registry release that reads the key address and
+uses the proxy on purpose; until then the source and its list exist and the network stays
+routed. Where a condition does not hold, the network and the registry's settings stay as they
+are: a proxy that refused the identity provider would stop every token check.
+
+Known limits, not built:
+
+- An add-on that attaches the registry (`networks.attach: [connect]`) puts it on the add-on's
+  own app network, which has a route out; the closed route does not cover that one. It would
+  take an internal app network for such add-ons, or an attachment on a network of its own per
+  add-on.
+- The write-once copy of the journal (`export-journal`, started with an override of the
+  registry) loses its route with the others, so a remote target of it is unreachable while the
+  route is closed.
+- Docker cannot make an existing network internal: Compose recreates it, and with it the
+  registry, Mein Bereich, the manager and Keycloak on it, at the next `papaia-ctl start`.
+  This is not tested without a stack.
+
 ## Corporate proxy
 
 When the outside is only reachable through a proxy of the company network, set in
@@ -353,7 +406,9 @@ gets `405` for anything but `CONNECT`.
   (`litellm`, and `agentgateway` with that profile) while a model route leaves the stack
   ([model-gateway.md](model-gateway.md#an-inference-host-of-your-own),
   [hosted-test-model.md](hosted-test-model.md)), and the RAG ingester (`papaia-rag`), whose list is rendered from its job catalog
-  (`papaia-ctl rag egress`, [rag.md](rag.md#the-ingesters-way-out)).
+  (`papaia-ctl rag egress`, [rag.md](rag.md#the-ingesters-way-out)), and the connection
+  registry (`papaia-connect`), whose list is empty or `login.microsoftonline.com:443`
+  ([above](#the-connection-registry)).
   Lists maintained at run time by a module, and the other outbound routes of core services
   (identity federation, SIEM export), are not part of this release.
 - At most 512 connections at a time, 128 of them from one add-on; a tunnel without traffic in

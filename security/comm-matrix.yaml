@@ -469,3 +469,18 @@ rows:
     purpose: the token exchange of a sign-in to the administration UI (TLS)
     when: profile agentgateway
     required: false
+
+  - id: K-37
+    direction: outbound
+    from: connect (connection registry)
+    from_network: papaia-egress-net
+    to: token endpoint of Microsoft (login.microsoftonline.com)
+    ports: [443]
+    protocol: tcp
+    purpose: the registry redeems the tokens of persons at the tenant's token endpoint
+    when: profile connect and CONNECT_M365_PERSONS=direct
+    required: false
+    via: egress
+    pending: >-
+      the registry does not use papaia-egress yet: its network keeps the route out and its
+      image ignores proxy settings (ADR 0055)

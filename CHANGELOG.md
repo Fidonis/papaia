@@ -20,6 +20,15 @@ based on merged pull requests; this file mirrors the published releases.
   that depend on the installation such as a tenant name. An add-on without a frame gets none and
   a host outside the frame stops the render; a protected host is left off the list with a warning
   (`docs/egress.md`, "Operator hosts", ADR 0054).
+- **The connection registry as a source of the egress proxy** (profile `connect`, ADR 0055):
+  the source `papaia-connect` has an empty allow list, and exactly `login.microsoftonline.com:443`
+  while the switch `CONNECT_M365_PERSONS=direct` (read only by `papaia-ctl`) is set in
+  `infra/connect/.env`. The registry and the proxy
+  share the internal network `<project>-papaia-connect-egress`. The registry's own network stays
+  routed until a release of the registry reads its signing keys at an internal address
+  (ADR 0055); the pinned image does not, so the registry connects as before. The next
+  start recreates the registry and the proxy to join the new network, and a
+  `PAPAIA_SUBNET_POOL` takes one more block (`docs/egress.md`, "The connection registry").
 
 ## [1.16.1] - 2026-12-30
 
