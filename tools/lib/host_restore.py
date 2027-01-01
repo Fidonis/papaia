@@ -351,6 +351,14 @@ def point_start(manifest: dict) -> datetime:
     return min(times)
 
 
+def counted_from(manifest: dict) -> datetime:
+    """From when on a journal entry counts as made since the point: when its backup began,
+    since what was erased while it ran may be in it. An entry at that very time counts."""
+    if _timestamp(manifest.get("created_at")) is None:
+        raise backup.BackupError("the restore point has no valid creation time")
+    return point_start(manifest)
+
+
 # papaia-replay applies the journal `model-gateway` to the request log of agentgateway only
 # if its image can. A checkout says that the pinned image can by passing this option to the
 # service: an image without support for the request log refuses the option and does not
@@ -539,20 +547,18 @@ def erasure_probe(
     backup_dir: Path,
     *,
     restore_point: str,
-    created_at: str,
+    manifest: dict,
     correlation_id: str,
     addons: list[str] | None = None,
 ) -> ProbeResult:
-    """Check every journal at the target after a restore of `restore_point` (taken at
-    `created_at`). `addons` narrows it to the add-ons of a scoped restore, and to the core
-    modules that restore left due (lib/core_journal.py)."""
+    """Check every journal at the target after a restore of `restore_point`, which
+    `manifest` describes. `addons` narrows it to the add-ons of a scoped restore, and to the
+    core modules that restore left due (lib/core_journal.py)."""
     if not _POINT_RE.match(restore_point or ""):
         raise backup.BackupError("restore point id is not valid")
     if not _UUID_RE.match(correlation_id or ""):
         raise backup.BackupError("correlation id is not a lowercase UUID")
-    created = _timestamp(created_at)
-    if created is None:
-        raise backup.BackupError(f"restore point {restore_point} has no valid creation time")
+    since = counted_from(manifest)
     folder = Path(backup_dir) / JOURNAL_FOLDER
     if folder.is_symlink() or (folder.exists() and not folder.is_dir()):
         raise backup.BackupError(f"{folder} is not a directory")
@@ -595,7 +601,7 @@ def erasure_probe(
             continue
         path = folder / f"{module}.jsonl"
         try:
-            count = _since(path, module, created) if path.exists() else 0
+            count = _since(path, module, since) if path.exists() else 0
         except ValueError:
             result.modules.append(ModuleProbe(module, 0, "fail", "journal_unreadable"))
             continue
@@ -671,15 +677,13 @@ def failing_after_rollback(backup_dir: Path, manifest: dict,
             raise backup.BackupError(f"{name} of the release cannot be read: {exc}") from None
         known |= {node.value for node in ast.walk(tree)
                   if isinstance(node, ast.Constant) and isinstance(node.value, str)}
-    created = _timestamp(manifest.get("created_at"))
-    if created is None:
-        raise backup.BackupError("the restore point has no valid creation time")
+    since = counted_from(manifest)
     found = []
     for path in sorted((Path(backup_dir) / JOURNAL_FOLDER).glob("*.jsonl")):
         if path.stem in known:
             continue
         try:
-            count = _since(path, path.stem, created)
+            count = _since(path, path.stem, since)
         except ValueError as exc:
             raise backup.BackupError(f"{path} cannot be read as a journal: {exc}") from None
         if count:

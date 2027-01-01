@@ -1410,10 +1410,12 @@ def forget(config_dir: Path, repo_root: Path, module: str, *, apply: bool) -> in
             print("  Data volumes that were kept cannot be used with newly generated secrets.")
         return CONFIRM
 
+    correlation_id = realm_sync.new_correlation_id()
     try:
-        _drop_records(config_dir, module)
+        # Before the records go: when a folder cannot be deleted, the next run still knows
+        # what belongs to the module.
         with realm_sync.AuditLog(
-            realm_sync.audit_path(config_dir), realm_sync.new_correlation_id(), writer=WRITER
+            realm_sync.audit_path(config_dir), correlation_id, writer=WRITER
         ) as audit:
             for label, path in removals:
                 shutil.rmtree(path)
@@ -1425,6 +1427,10 @@ def forget(config_dir: Path, repo_root: Path, module: str, *, apply: bool) -> in
                     "allowed",
                     host=True,
                 )
+        _drop_records(config_dir, module)
+        with realm_sync.AuditLog(
+            realm_sync.audit_path(config_dir), correlation_id, writer=WRITER
+        ) as audit:
             _set_pending(config_dir, module, [], audit)
             with name_layers.lock(config_dir):
                 records = tombstones(config_dir)

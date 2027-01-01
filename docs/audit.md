@@ -347,7 +347,9 @@ quarantine is full, and warns while the oldest row of an outbox has waited longe
 `PAPAIA_AUDIT_OUTBOX_WARN_MINUTES` for `papaia-audit`: a setting of the root `.env` like
 every `PAPAIA_*` setting ([configuration.md](configuration.md)), 1 to 10080 minutes,
 default 60; another value is a warning of the check, which then uses the default and
-still fails on a full quarantine. `papaia-ctl audit quarantine [--source=litellm|papaia-ctl]` lists the
+still fails on a full quarantine. The check reads the outboxes of the core. An add-on keeps
+its rows in its own database, which papaia-ctl does not read: the line names the active
+add-ons as not seen. A backlog in an add-on that has delivered before shows only there. `papaia-ctl audit quarantine [--source=litellm|papaia-ctl]` lists the
 entries (`source_seq`, code, SHA-256, time; never the row). With `--archive` it moves the entries
 whose marker `papaia-audit` already took to
 `$PAPAIA_CONFIG_DIR/audit/quarantine/<source>-<time>.jsonl` (mode 0600; `-2`, `-3`, ... for a
@@ -842,6 +844,7 @@ level of the volume of `papaia-audit-db` (mounted read-only into the service, on
 | a source refused for missing rows (`audit.source_seq_gap`), up to 7 days after its last attempt | `fail` in `doctor siem`, no mail ([`--accept-gap`](#a-source-with-missing-rows---accept-gap)) |
 | no hourly verification yet, or the last one older than 2 h | `warn` |
 | `PAPAIA_OPERATIONS_MAIL` set without an active mail relay | `warn` |
+| a running add-on that is an audit source, has had its certificate for more than 2 h and has no chain in the last hourly verification | `warn` in `doctor siem`, no mail: nothing was recorded there yet, or its rows wait in its own outbox |
 
 Each mail goes once per outage to `PAPAIA_OPERATIONS_MAIL` through the mail relay
 (`smtp-relay`, which then joins the network `<project>-papaia-audit-egress`; it never
