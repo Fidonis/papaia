@@ -119,7 +119,10 @@ TLS-Serverzertifikate zu vertrauen, oder gibt den Befehl aus.
   `$PAPAIA_CONFIG_DIR/overrides/docker-compose.edge-reach.override.yml`: Ein lokaler Name
   (unterhalb von `localhost`) zeigt auf den Host (`extra_hosts` mit `host-gateway`), und die
   Variable für zusätzliche Stammzertifikate nennt `certs/edge-trust.crt` (Plattform-CA und
-  Rand-CA in einer Datei, nur öffentliche Zertifikate). Die Anmeldung im Chat braucht dafür
+  Rand-CA in einer Datei, nur öffentliche Zertifikate). Hat der Anmeldedienst einen
+  öffentlichen Namen, enthält die Datei auch die Stammzertifikate, denen dieser Host
+  vertraut: Die Dienste erreichen ihn dann auch mit einem Zertifikat einer öffentlichen
+  Zertifizierungsstelle auf seinem Proxy-Host. Die Anmeldung im Chat braucht dafür
   kein `--allow-direct-port-access`. Der Rand muss auf der Adresse antworten, für die
   `host-gateway` steht: mit dem Standard `HOST_IP=0.0.0.0` tut er das; mit `HOST_IP=127.0.0.1`
   auf Docker Desktop ja, auf Docker Engine unter Linux **nicht** (ein Container erreicht dort
@@ -178,6 +181,25 @@ wieder aktiv, und einige Add-ons starten nicht. Mit dem Profil `lifecycle` (ab W
 stattdessen Konten deaktiviert, oft auch alle Administratoren. **Vor dem Upgrade** lesen:
 [Rückweg von 1.14.0 auf 1.13.0](../wiederherstellung.md#rückweg-von-1140-auf-1130).
 Ein Modul hebt `papaia-ctl addon upgrade <modul> --path=<verzeichnis>`.
+
+**Release-Tags holen.** `upgrade` holt zuerst die Tags vom Remote und fragt dabei nichts: `git`
+stellt keine Rückfrage, SSH läuft im Batch-Modus, außer Sie haben einen eigenen Befehl gesetzt
+(`GIT_SSH_COMMAND`, `GIT_SSH` oder `core.sshCommand`), und auch der findet kein Terminal für eine
+Rückfrage. Nach 60 Sekunden bricht das Holen ab. Scheitert es, nennt eine Warnung den Grund von
+`git`, und das Upgrade arbeitet mit den Tags im Checkout weiter; mit `--version` und einem dort
+vorhandenen Tag reicht das. Lautet der Grund „Host key verification failed“, den Host-Schlüssel des
+Remotes für das Konto bekannt machen, unter dem `papaia-ctl` läuft (etwa root), oder die Tags vorher
+mit einem Konto holen, das Zugang hat.
+
+**Neue Images eines mitgehobenen Moduls.** Mit `--addon-path=<modul>=<verzeichnis>` prüft Stufe 0
+auch die Images der neuen Version, mit `--dry-run` ebenso; ein Image, das nicht starten dürfte, hält
+das Upgrade an, bevor sich etwas ändert. Listet die Stückliste die Image-Repositories des Moduls
+nicht (Data), nimmt `--accept-unlisted-images=<modul>` die laufenden und die neuen Digests an, sodass
+`addon rollback` die Prüfung weiter besteht. Lassen sich die neuen Images nicht auflisten, das
+Upgrade ohne `--addon-path` für dieses Modul ausführen und es danach mit
+`papaia-ctl addon upgrade <modul> --path=<verzeichnis>` heben. Ein Lauf, den ein früheres Release
+begonnen hat (von 1.16.x aus), prüft die neuen Images erst in der Stufe des Moduls: Lehnt sie sie
+als nicht gelistet ab, führt `papaia-ctl upgrade --resume --accept-unlisted-images=<modul>` weiter.
 
 **Dateien der Module.** Ein Modul mit einem Namen der Suite braucht genau die Dateien einer
 Veröffentlichung, die eine geprüfte Stückliste nennt; das gilt auch für Studio, Flow und Assist.

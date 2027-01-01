@@ -1141,6 +1141,33 @@ def test_an_upgrade_acceptance_adds_to_the_earlier_one_and_names_the_target(tmp_
     assert "command" not in _audit_rows(config)[-1]["detail"]
 
 
+def test_an_upgrade_that_accepts_the_new_version_passes_the_check_of_its_stage(
+        tmp_path, keypair, monkeypatch, capsys):
+    """Stage 0 lists the running and the new version of a moved add-on; once accepted, the
+    `addon upgrade` of the stage passes without the option, and so does the way back."""
+    root, config, addon = _core(tmp_path, keypair), _config(tmp_path), _addon_dir(tmp_path)
+    monkeypatch.setattr(images, "Registry", lambda **_: FakeRegistry())
+    running, new = f"{WIKI}:1.0.0@{D2}", f"{WIKI}:2.0.0@{D3}"
+    images.accept_images(config, "probe", [running], images.load_trusted_bom(root))
+    check = ["--repo-root", str(root), "--config-dir", str(config), "image-verify"]
+    stage = [*check, "--command=addon-upgrade"]
+    new_list = tmp_path / "new.txt"
+    new_list.write_text(f"{new}\n", "utf-8")
+    assert cli.main([*stage, f"--addon-images=probe={new_list}"]) == 2
+
+    both = _images_file(tmp_path, [running, new])
+    pending = tmp_path / "accept-probe"
+    assert _upgrade_verify(root, config, both,
+                           f"--accept-unlisted=probe={pending}={addon}") == 0
+    assert pending.read_text("utf-8").split() == [new]
+    assert D3 in capsys.readouterr().out
+    assert cli.main(["--repo-root", str(root), "--config-dir", str(config), "image-accept",
+                     "--addon=probe", f"--pending-file={pending}", "--command=upgrade",
+                     "--target-version=1.11.0"]) == 0
+    assert cli.main([*stage, f"--addon-images=probe={new_list}"]) == 0
+    assert cli.main([*stage, f"--addon-images=probe={both}"]) == 0
+
+
 def test_readme_does_not_claim_a_check_that_does_not_exist():
     text = (REPO / "README.md").read_text("utf-8")
     assert "checked by their own install and start path" not in text

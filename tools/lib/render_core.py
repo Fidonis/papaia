@@ -417,6 +417,11 @@ def render(config_dir: Path, repo_root: Path) -> None:
         raise RenderError(str(exc)) from exc
     active_addons = _active_layers(config_dir)
 
+    # Mounted into services that run as accounts of their own: folders an earlier run made
+    # under `umask 077` are opened here too.
+    common.share_dir(config_dir / "certs")
+    common.share_dir(config_dir / "certs" / "trust")
+
     for target in BASE_RENDER_TARGETS:
         base_path = repo_root / "src" / target
         if base_path.is_dir():
