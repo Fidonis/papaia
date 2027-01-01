@@ -14,8 +14,10 @@ based on merged pull requests; this file mirrors the published releases.
 
 ## [1.16.2] - 2027-01-02
 
-Release of suite 1.16.2: corrections of the core 1.16.1. The suite matrix is unchanged, and
-papaia-manager 1.14.1, every module and every add-on keep their versions.
+Release of suite 1.16.2: corrections of the core 1.16.1. The suite matrix is unchanged.
+papaia-manager 1.14.1, papaia-me, papaia-work (papaia-work-bff and papaia-work-web),
+papaia-studio, papaia-flow and papaia-assist keep their versions, and papaia-data stays outside
+the suite.
 
 ### What operators will notice
 
@@ -45,6 +47,7 @@ papaia-manager 1.14.1, every module and every add-on keep their versions.
 - The signed bill of materials `compat/suite-1.16.2.yaml` lists every image of the delivery.
 - Core 1.16.2 belongs to the row of suite 1.16.0 and accepts the same manager, module and add-on
   versions; `compat/suite-kit.yaml` keeps describing suite 1.16.0.
+- `tools/check-image-pins check --mode=release` checks that every pin resolves.
 
 ### Fixed
 
