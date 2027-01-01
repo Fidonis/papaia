@@ -31,6 +31,14 @@ based on merged pull requests; this file mirrors the published releases.
 
 ### Added
 
+- **An optional key service for the connection registry** (profile `connect-keyservice`, ADR 0062,
+  `docs/connect-keys.md`): `papaia-ctl setup --connect --connect-key-service` runs OpenBao 2.7.4
+  beside the registry and sets the registry's key provider `openbao` for it, for a new installation
+  only (setup refuses a registry that has run with key files). The store is sealed after every
+  restart; `papaia-ctl connect-keys init|unseal|status|bootstrap|renew` are the operator's commands,
+  `start` and `doctor key_service` say in one line when it is sealed, and the check `core/key-service`
+  alerts when it stays sealed or a token ends. The registry's network is closed for it like for key
+  files (`docs/egress.md`). The store's volume is part of the backup, the shares are not.
 - **Exact egress hosts set by the operator** (add-on contract generation 33). An add-on that
   declares a frame under `networks.egress.operator_hosts` (`*.example.org`) gets the exact hosts
   the operator lists for it in `security/egress-operator-hosts.yaml`, on port 443, for hosts

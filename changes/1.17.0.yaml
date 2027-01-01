@@ -43,3 +43,16 @@ entries:
       journal, and `papaia-ctl start` applies it again after a restore. An erasure run before this
       release is in no journal: after restoring a restore point from before it, erase that person
       again.
+  - id: core.connect-key-service
+    kind: info
+    title: The connection registry can keep its master key in a key service of the core
+    applies_to:
+      profiles: [connect]
+    explanation: >
+      `papaia-ctl setup --connect --connect-key-service` runs OpenBao beside the registry and
+      moves the registry's master key and the key of its journal into it, so they are not files
+      in the registry's volume. It is for a new installation: the registry cannot change its key
+      provider over stored data, and setup refuses the switch where it has run with key files.
+      The store is sealed after every restart and is opened with `papaia-ctl connect-keys
+      unseal` by the holders of its key shares; `start` says so in one line. Nothing changes for
+      an installation that does not switch it on (`docs/connect-keys.md`).
