@@ -241,16 +241,22 @@ def _client_wanted(value: object, where: str, addon: bool, profiles: set[str] | 
     return profiles is not None and set(names) <= profiles
 
 
+# Single labels every host knows for itself: no add-on holds a certificate for one.
+_SPECIAL_LABELS = frozenset({"localhost", "ip6-localhost", "ip6-loopback", "broadcasthost"})
+
+
 def _plain_label(value: object) -> bool:
     """Whether `value` is one DNS label that cannot be part of a public name or an address: no
     dot (so no public suffix and no IP literal), no wildcard, no upper case, no trailing dot
     (all of them fail `_LABEL_RE`), not all digits (`127` is an address for a resolver) and not
-    an IDNA or punycode label (`xn--`, or `--` in its third and fourth place)."""
+    an IDNA or punycode label (`xn--`, or `--` in its third and fourth place), not a name every
+    host has for itself (`localhost`)."""
     return (
         isinstance(value, str)
         and _LABEL_RE.match(value) is not None
         and not value.isdigit()
         and value[2:4] != "--"
+        and value not in _SPECIAL_LABELS
     )
 
 
@@ -589,9 +595,39 @@ def core_names(repo_root: Path) -> set[str]:
         doc = _safe_yaml(path)
         names |= _requested_names(doc.get("pki") if isinstance(doc, dict) else None)
     for path in sorted((repo_root / "src").rglob("docker-compose*.yml")):
-        doc = _safe_yaml(path)
+        try:
+            doc = direct_ports.compose_document(path, as_compose=True)
+        except (OSError, UnicodeDecodeError, yaml.YAMLError):
+            doc = None
         services = doc.get("services") if isinstance(doc, dict) else None
-        names |= {str(k) for k in services} if isinstance(services, dict) else set()
+        if isinstance(services, dict):
+            names |= {str(k) for k in services}
+            for body in services.values():
+                names |= _service_aliases(body)
+    return names
+
+
+_DEFAULT_RE = re.compile(r"\$\{[A-Za-z_][A-Za-z0-9_]*:-([^}]*)\}")
+
+
+def _service_aliases(body: object) -> set[str]:
+    """The other names a service of the core answers to: its `container_name`, its `hostname`
+    and the aliases it has on its networks (`${VAR:-default}` read as its default). A name
+    another server is called by on a shared network must not be one an add-on holds a
+    certificate for."""
+    if not isinstance(body, dict):
+        return set()
+    found: list[object] = [body.get("container_name"), body.get("hostname")]
+    networks = body.get("networks")
+    for value in networks.values() if isinstance(networks, dict) else ():
+        aliases = value.get("aliases") if isinstance(value, dict) else None
+        found += aliases if isinstance(aliases, list) else []
+    names = set()
+    for item in found:
+        if isinstance(item, str):
+            name = _DEFAULT_RE.sub(r"\1", item)
+            if _LABEL_RE.match(name) or _DNS_RE.match(name):
+                names.add(name)
     return names
 
 
