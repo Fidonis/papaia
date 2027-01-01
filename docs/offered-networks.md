@@ -170,8 +170,8 @@ module's override is a file of its own, optional like a docking
 a docking of the module onto the same add-on down with it.
 The service must serve `https` under a name its `pki:` certificate covers, and its name must
 be no name of another server of the module or the core. Without an active grant neither file
-is written; `start` disconnects a running container from a link network no override names any
-more. The two ends share a Docker daemon: in a distributed installation a link is made only
+is written; `start` and `restore` disconnect a running container from a link network no
+override names any more (`addon start` alone does not). The two ends share a Docker daemon: in a distributed installation a link is made only
 when the module and the add-on are on the same node; for two nodes neither file is written and
 a warning names both nodes.
 

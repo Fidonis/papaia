@@ -107,8 +107,8 @@ installation today; the link does not change that.
 ### What leaves the network, and when
 
 A running container keeps a network until it is recreated, so a revoked grant does not take
-the add-on off the network by itself. `start` (and the add-on commands that start services)
-disconnects a running container of an add-on from every link network no override of the add-on
+the add-on off the network by itself. `start` and `restore`
+disconnect a running container of an add-on from every link network no override of the add-on
 names any more (`gen_override.late_leaves`, run with the late joins), and `service-grant
 revoke` and the uninstall say that `papaia-ctl start` makes it effective now. Until then the
 token the account already holds stays valid for the lifetime of an access token (up to 240 s).
@@ -136,7 +136,7 @@ answers to the service name on this network.
 - **Positive**: a granted call reaches the service without a plain-text hop, without the
   add-on's app network and without a shared segment; a revoked grant takes the network away.
 - **Negative**: one network and two override files for each linked pair; the list of modules
-  with a component lives in code; the disconnect at `start` is the only way to leave a network
+  with a component lives in code; the disconnect at `start` and `restore` is the only way to leave a network
   without recreating the container.
 - **Neutral**: the module gets a link override from a grant without any
   `networks.join_addons` entry; the core deletes only link files that carry the marker of a
