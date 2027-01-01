@@ -1674,6 +1674,12 @@ cmd_recover_snapshot() {
         error "recover-snapshot ran, but doctor still reports a failure (see above)."
         exit "$doctor_rc"
     fi
+    # Doctor cannot know of a check that did not finish.
+    if [ -n "${_ERASURE_PROBLEM:-}" ]; then
+        error "recover-snapshot ran, but $_ERASURE_PROBLEM (see above);"
+        error "run 'papaia-ctl person verify-erasures'."
+        exit 3
+    fi
     if [ "$(py_cli erasure-not-applied | tr -d '\r')" != "0" ]; then
         warn "recover-snapshot complete, but deletions may be back (see the warnings above)."
         return 0

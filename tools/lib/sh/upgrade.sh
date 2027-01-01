@@ -1972,6 +1972,12 @@ _rollback_apply() {
         error "The rollback is complete, but doctor reports a failure (above)."
         exit 3
     fi
+    # Doctor cannot know of a check that did not finish.
+    if [ -n "${_ERASURE_PROBLEM:-}" ]; then
+        error "The rollback is complete, but $_ERASURE_PROBLEM (see above);"
+        error "run 'papaia-ctl person verify-erasures'."
+        exit 3
+    fi
     success "rollback complete: back at restore point $point."
 }
 
