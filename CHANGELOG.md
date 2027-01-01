@@ -46,6 +46,12 @@ based on merged pull requests; this file mirrors the published releases.
   (ADR 0055); the pinned image does not, so the registry connects as before. The next
   start recreates the registry and the proxy to join the new network, and a
   `PAPAIA_SUBNET_POOL` takes one more block (`docs/egress.md`, "The connection registry").
+- **A declared inference host works with the model gateway on another node** (#1093, ADR 0059):
+  while such a host is a route, the gateway's node runs a `papaia-egress` of its own that holds the
+  gateway's hosts, the protected hosts and the corporate proxy, and nothing of another source.
+  `topology firewall` lists the connection from that node and `doctor` asks the host from there.
+  Until now the render refused the route in the presets `dmz-split` and `dmz-edge`
+  (`docs/distributed.md`, "A declared inference host").
 - **Prices per model** (#1108). An entry of `overlay/ai/model-gateway/models.yaml` takes
   `price: {input, output}` per one million tokens. Both gateways record the cost of each request
   with it, and costs set in the overlay of LiteLLM's configuration are carried over to
@@ -59,8 +65,9 @@ based on merged pull requests; this file mirrors the published releases.
   points into the installation is refused unless it is one of the stack's model servers. The new
   realm role `agentgateway-editor` says who may change models on the page Models of
   papaia-manager, which needs papaia-manager 1.15.0. It is part of no composite role,
-  `papaia-admin` included, and the next `start` adds it to a running realm; agentgateway's
-  read-only UI says where models are changed and with which role.
+  `papaia-admin` included. With the bundled Keycloak the next `start` adds it to a running realm;
+  with an external identity provider, create the role there by hand. agentgateway's read-only UI
+  says where models are changed and with which role.
 - **`PAPAIA_DEFAULT_STRUCTURED_MODEL`** names a model of its own for `papaia-structured`; without
   it the alias follows `PAPAIA_DEFAULT_MODEL` as before.
 - **`papaia-ctl model-gateway migrate-report --write`** puts the models (with their prices) and
@@ -145,6 +152,9 @@ based on merged pull requests; this file mirrors the published releases.
   `realm keys apply` exits 1 while a file of the named module cannot be used.
 - **The erasure probe of a restore and the journal list of `rollback` count journal entries from
   the start of the backup of the restore point** (#1168).
+- **`doctor model_endpoints` asks the declared hosts while LiteLLM is off** (#1093): it asks from
+  `papaia-egress` as agentgateway's source, on a single host too. Until now it skipped them, so a
+  host that does not answer now shows as a failed check.
 
 ### Fixed
 

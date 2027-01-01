@@ -196,15 +196,32 @@ PAPAIA_MODEL_TRUSTED_ENDPOINTS=https://inference.example.lan:8443
 Grundsätzlich `https`; der Weg führt über `papaia-egress` (K-20). In einer verteilten
 Installation beginnt er auf dem Node des Modellgateways. Läuft das Gateway nicht auf dem
 Controller-Node (so in den Vorlagen `dmz-split` und `dmz-edge`), bekommt sein Node ein eigenes
-`papaia-egress`. Es lässt allein für das Gateway die erklärten Hosts zu, mit den geschützten
-Hosts und dem Unternehmensproxy, und kennt keine Quelle eines Add-ons oder eines anderen
-Dienstes. `papaia-ctl topology firewall` nennt die Verbindung dann von diesem Node; von ihm
-aus muss die Firewall sie zulassen. Nach einer Änderung an den erklärten Hosts, den geschützten
-Hosts oder dem Unternehmensproxy bekommt der Node die neue Konfiguration mit `papaia-ctl start`.
-Nach dem Import einer Firmen-CA (`papaia-ctl setup --ca-bundle=DATEI`) und `start` ist
-zusätzlich der Container des Gateways dort neu zu starten. Die geschützten Hosts auch mit ihren
-Adressen eintragen, denn der Node löst die Namen selbst auf. Die Audit-Zeilen dieses Ausgangs
-stehen im Protokoll seines Containers auf dem Node.
+`papaia-egress`. Dieses lässt nur das Gateway hinaus, und nur zu den erklärten Hosts. Die
+geschützten Hosts bleiben auch dort gesperrt, der Unternehmensproxy gilt wie auf dem
+Controller, und eine Quelle eines Add-ons oder eines anderen Dienstes kennt es nicht.
+`papaia-ctl topology firewall` nennt die Verbindung dann von diesem Node; von ihm aus muss die
+Firewall sie zulassen. Nach einer Änderung an den erklärten Hosts, den geschützten Hosts oder
+dem Unternehmensproxy bekommt der Node die neue Konfiguration mit `papaia-ctl start`. Nach dem
+Import einer Firmen-CA (`papaia-ctl setup --ca-bundle=DATEI`) und `start` ist zusätzlich der
+Container des Gateways dort neu zu starten. Die Audit-Zeilen dieses Ausgangs stehen im
+Protokoll seines Containers auf dem Node.
+
+Der Node löst die Namen in `security/protected-hosts.yaml` selbst auf, und jeder davon muss
+sich dort auflösen lassen: Solange einer fehlt, öffnet der Ausgang dort keinen privaten Bereich
+und weist jeden Inferenz-Host mit privater Adresse ab (`blocked_address`). Ein System, das der
+Node nicht auflösen kann, nur mit seinen Adressen eintragen; die Datei gilt für beide Ausgänge,
+also erkennt dann auch der Controller dieses System nur an der Adresse. Die übrigen Systeme mit
+Namen und Adressen eintragen, denn ein Name kann sich auf dem Node anders auflösen. Auch die
+eigenen Adressen des Nodes als geschützte Hosts eintragen: seine LAN-Adresse, seine öffentliche
+Adresse und die Gateways seiner Docker-Netze. Von sich aus sperrt der Ausgang nur seine eigenen
+Gateways. Eine geschützte Adresse ist auf jedem Port gesperrt, ein Modellserver auf dem Node
+selbst lässt sich also nicht unter ihr erklären.
+
+Soll der Ausgang von einem Node verschwinden, zuerst die Route entfernen (oder das Gateway
+verlegen), dann `papaia-ctl start`, und erst danach `papaia-ctl stop --clean-up` oder
+`papaia-ctl node remove NAME`. In der anderen Reihenfolge kann er dort weiterlaufen: `stop`
+richtet sich nach der gerenderten Route, und einen entfernten Node erreicht kein Befehl mehr.
+
 `papaia-ctl doctor` prüft die erklärten Hosts von diesem Node aus und zeigt das Ergebnis unter
 `model_endpoints` mit dem Namen des Nodes.
 Ein Server im LAN ohne TLS lässt sich mit `http://` erklären, aber nur mit einer

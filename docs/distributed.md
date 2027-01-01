@@ -244,8 +244,21 @@ once the route is gone.
 - After importing a company CA (`papaia-ctl setup --ca-bundle=FILE`), `start` hands the node
   the new trust bundle; restart the gateway's container there (`docker restart <container>`),
   which reads it at its start.
-- The exit there resolves the protected hosts with the DNS of that node: list them by their
-  addresses too (`security/protected-hosts.yaml`).
+- The exit there resolves the names in `security/protected-hosts.yaml` with the DNS of that node,
+  and every one of them has to resolve there: while one does not, that exit opens no private
+  range, so every inference host at a private address is refused (`blocked_address`). List a
+  system the node cannot resolve by its addresses only; the one file holds for both exits, so the
+  controller's then matches that system by address only too. List the other systems by their
+  addresses as well as by name, since a name can resolve differently on the node.
+- List the node's own addresses as protected hosts too, as for the Docker host on a single host
+  ([egress.md](egress.md#protected-hosts-operators)): its LAN address, its public address and the
+  gateways of its Docker networks. The exit there blocks its own gateways by itself and knows no
+  other address of the node. A protected address is refused on every port, so a model server on
+  the node itself cannot be declared at one of them.
+- To take the exit off a node, remove the route (or move the gateway), run `papaia-ctl start`,
+  and only then `papaia-ctl stop --clean-up` or `papaia-ctl node remove NAME`. In the other order
+  the exit can keep running there: `stop` takes its services from the rendered route, and no
+  command reaches a removed node.
 - The audit lines of that exit are in the log of its container on that node
   ([egress.md](egress.md#audit)).
 - `papaia-ctl doctor` asks the declared hosts from that node and shows its answer under
