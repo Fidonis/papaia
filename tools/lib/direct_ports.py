@@ -161,8 +161,10 @@ def compose_document(path: Path, *, as_compose: bool = False) -> object:
     a value under `!reset` is read as written, so that a check on what a file publishes
     never misses an entry (fail closed). With `as_compose` the tags mean what they mean to
     Compose, for what a file declares: the services it has, the networks a service joins."""
-    loader = _MergedLoader if as_compose else _ComposeLoader
-    return yaml.load(path.read_text(encoding="utf-8"), Loader=loader) or {}
+    text = path.read_text(encoding="utf-8")
+    if as_compose:
+        return yaml.load(text, Loader=_MergedLoader) or {}
+    return yaml.load(text, Loader=_ComposeLoader) or {}
 
 
 def _compose_services(addon_path: Path) -> dict[str, dict]:
