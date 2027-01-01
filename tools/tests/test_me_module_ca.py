@@ -61,6 +61,9 @@ def _install(tmp_path: Path, profiles: str = "keycloak,me") -> tuple[Path, Path]
     (addon / "papaia-app.yaml").write_text(
         yaml.safe_dump({"name": "paperless", "personal_settings": SETTINGS, "pki": PKI})
     )
+    # As every installed add-on has: the compose file that declares the service it asks a
+    # certificate for.
+    (addon / "docker-compose.yml").write_text(yaml.safe_dump({"services": {SERVICE: {}}}))
     config = tmp_path / "config"
     config.mkdir()
     (config / ".env").write_text(
@@ -655,3 +658,28 @@ def test_the_bridge_is_the_service_of_the_catalog_entry():
     others = [s["name"] for s in pki_doc["pki"]["services"][1:] if "server" in s]
     assert others == ["qdrant-ingest-tls"]
     assert "qdrant.ingest" not in me_area.CORE_ENTRY_CAS
+
+
+@needs_openssl
+def test_a_held_add_on_does_not_stop_the_area_of_another(tmp_path):
+    """The name of one add-on's request is taken: that add-on alone is left out, and the module
+    CA of the other reaches the personal area as before."""
+    repo, config = _install(tmp_path)
+    (repo / "src" / "docker-compose.yml").write_text(
+        yaml.safe_dump({"services": {"clash-db": {}}})
+    )
+    clash = tmp_path / "addons" / "clash"
+    clash.mkdir(parents=True)
+    (clash / "papaia-app.yaml").write_text(yaml.safe_dump({"name": "clash", "pki": {"services": [
+        {"name": "clash-db", "uid": 1000, "server": {"dns": ["clash-db"]}},
+    ]}}))
+    (clash / "docker-compose.yml").write_text(yaml.safe_dump({"services": {"clash-db": {}}}))
+    deployment = config / "deployment.yaml"
+    doc = yaml.safe_load(deployment.read_text())
+    doc["addons"].append({"name": "clash", "path": str(clash), "active": True})
+    deployment.write_text(yaml.safe_dump(doc))
+
+    assert _pki_issue(config, repo) == 0
+
+    assert _module_ca(config).read_bytes() == _issued_ca(config).read_bytes()
+    assert not (config / "pki" / "clash" / "clash-db" / "tls.crt").exists()
