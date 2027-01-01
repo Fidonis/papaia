@@ -527,7 +527,7 @@ def map_finding(config_dir: Path, repo_root: Path) -> str | None:
     else:
         route = "<route>"
         said += ("it has no embedding route at all: declare a model (type: embedding) in "
-                 f"overlay/{model_file.MODELS_FILE}, ")
+                 f"{model_file.MODELS_FILE}, ")
     said += f"set {MAP_EMBED_VAR}={route} in {MAP_DIR}/.env and run 'papaia-ctl start'"
     if not inside:
         said += (f" ({'this' if routes else 'if the'} model is outside the installation"

@@ -1456,8 +1456,8 @@ def forget(config_dir: Path, repo_root: Path, module: str, *, apply: bool) -> in
             print("  Data volumes that were kept cannot be used with newly generated secrets.")
         return CONFIRM
 
+    correlation_id = realm_sync.new_correlation_id()
     try:
-        correlation = realm_sync.new_correlation_id()
         if in_connect:
             change = realm_sync.Change(
                 "module-name", module, "removed its service from papaia-connect",
@@ -1466,7 +1466,7 @@ def forget(config_dir: Path, repo_root: Path, module: str, *, apply: bool) -> in
             # Open before the removal: nothing goes that could not be recorded. Closed
             # again before _drop_records, which takes the lock of the same outbox.
             with realm_sync.AuditLog(
-                realm_sync.audit_path(config_dir), correlation, writer=WRITER
+                realm_sync.audit_path(config_dir), correlation_id, writer=WRITER
             ) as audit:
                 try:
                     _remove_from_connect(config_dir, module, service)
@@ -1478,9 +1478,10 @@ def forget(config_dir: Path, repo_root: Path, module: str, *, apply: bool) -> in
                     return REFUSED
                 audit.write(change, "allowed", host=True)
             print(f"papaia-connect removed the service '{service}': {in_connect.counts}")
-        _drop_records(config_dir, module)
+        # Before the records go: when a folder cannot be deleted, the next run still knows
+        # what belongs to the module.
         with realm_sync.AuditLog(
-            realm_sync.audit_path(config_dir), correlation, writer=WRITER
+            realm_sync.audit_path(config_dir), correlation_id, writer=WRITER
         ) as audit:
             for label, path in removals:
                 shutil.rmtree(path)
@@ -1492,6 +1493,10 @@ def forget(config_dir: Path, repo_root: Path, module: str, *, apply: bool) -> in
                     "allowed",
                     host=True,
                 )
+        _drop_records(config_dir, module)
+        with realm_sync.AuditLog(
+            realm_sync.audit_path(config_dir), correlation_id, writer=WRITER
+        ) as audit:
             _set_pending(config_dir, module, [], audit)
             with name_layers.lock(config_dir):
                 records = tombstones(config_dir)

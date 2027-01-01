@@ -62,6 +62,7 @@ from . import (
     addon_master_key,
     agentgateway,
     agentgateway_access,
+    audit,
     audit_outbox,
     backup,
     catalog,
@@ -212,6 +213,9 @@ SIEM_DISK_WARN_PERCENT = 80
 SIEM_DISK_FAIL_PERCENT = 95
 # The service verifies every chain every full hour; older than two runs is stale.
 SIEM_VERIFY_STALE_SECONDS = 2 * 3600
+# An add-on whose certificate is younger is not named for having delivered nothing: the
+# verification that names the stored chains runs hourly.
+AUDIT_FIRST_EVENT_SECONDS = 2 * 3600
 
 _SEVERITY = {FAIL: 0, WARN: 1, PASS: 2, SKIP: 3}
 
@@ -2816,6 +2820,36 @@ def _disk_percent(text: str) -> int | None:
     return int(found[0][:-1]) if len(found) == 1 else None
 
 
+def _never_delivered(ctx: Context, chains: Iterable[str],
+                     refused: list[dict[str, Any]]) -> dict[str, str]:
+    """Audit source -> its running add-on, for every one that has had a client certificate
+    for AUDIT_FIRST_EVENT_SECONDS and no stored event (no chain in `chains`). Its rows, if
+    there are any, wait in its own database, which nothing here can read."""
+    known = {*chains, *(entry["source"] for entry in refused)}
+    running = {
+        str(entry.get("name"))
+        for entry in deployment.active_addons(deployment.load(ctx.files_dir) or {})
+        if entry.get("state") == catalog.RUNNING
+    }
+    try:
+        listed = audit.load_sources(ctx.files_dir)
+        owners = cli_addon.addon_source_owners(ctx.files_dir, ctx.repo_root)
+    except (audit.AuditError, OSError, ValueError):
+        return {}  # `papaia-ctl start` and the add-on verbs report these files
+    found: dict[str, str] = {}
+    for source, owner in owners.items():
+        if source in known or source not in listed or owner not in running:
+            continue
+        try:
+            # The folder, not a file in it: root may own it and keep others out.
+            issued = (audit.audit_dir(ctx.files_dir) / "clients" / source).stat().st_mtime
+        except OSError:
+            continue
+        if ctx.now.timestamp() - issued > AUDIT_FIRST_EVENT_SECONDS:
+            found[source] = owner
+    return found
+
+
 def check_siem(ctx: Context) -> CheckResult:
     """The SIEM export of papaia-audit (`doctor siem`, betrieb BE-28, governance GV-06).
     It also reads what the same report says about the store: chains, fill level, refused
@@ -2828,8 +2862,8 @@ def check_siem(ctx: Context) -> CheckResult:
     of papaia-audit-db is 95 % full or more, or the service does not run; `warn` for more
     than 60 s behind, from 80 %, a target no longer configured that still holds events
     back from retention, when no target is set at all, when the hourly chain verification
-    is missing or older than 2 h, and when an operations address is set without an active
-    mail relay.
+    is missing or older than 2 h, when an operations address is set without an active mail
+    relay, and for a running add-on that is an audit source and never had an event stored.
 
     Gaps in `seq` per source (BE-28) are part of the chain verification: `seq` is gapless
     by construction (ingest refuses a `source_seq` gap, papaia-audit assigns `seq`), so a
@@ -2889,6 +2923,15 @@ def check_siem(ctx: Context) -> CheckResult:
         when = "has not run yet" if age is None else f"last ran {age // 3600} h ago"
         warnings.append(f"the hourly chain verification {when} ('papaia-ctl audit verify' "
                         "checks every chain now)")
+    else:
+        silent = _never_delivered(ctx, metrics["papaia_audit_verify_ok"], refused)
+        if silent:
+            details["never_delivered"] = sorted(silent)
+            named = ", ".join(f"{s} (add-on {a})" for s, a in sorted(silent.items()))
+            warnings.append(
+                f"no audit event of {named} has ever been stored: nothing was recorded there "
+                "yet, or the rows do not reach papaia-audit and wait in the add-on ('papaia-ctl "
+                "doctor modules' and the log of the add-on)")
     if ctx.env.get(OPERATIONS_MAIL_KEY, "").strip() and not smtp.Settings.load(
         ctx.files_dir
     ).active:
@@ -5986,24 +6029,31 @@ def check_audit_outbox(ctx: Context) -> CheckResult:
     lib/audit_outbox.py): `warn` while the oldest row of an outbox has waited longer than
     PAPAIA_AUDIT_OUTBOX_WARN_MINUTES (60) for papaia-audit, while a quarantine holds
     rows papaia-audit refused and while the circuit breaker holds the rows; `fail` when a
-    quarantine is full. Reads the files only."""
+    quarantine is full. Reads the files only, so it names the add-ons, whose rows wait in
+    their own databases, as not seen."""
     name = "audit_outbox"
     if not ctx.configured:
         return _not_set_up(name)
+    addons = sorted(str(a.get("name")) for a in deployment.active_addons(
+        deployment.load(ctx.files_dir) or {}))
+    unseen = (f"; this check cannot see audit rows an add-on keeps itself ({', '.join(addons)}); "
+              "'doctor siem' names one that never delivered any" if addons else "")
     try:
         problems, details = audit_outbox.findings(ctx.files_dir)
     except audit_outbox.OutboxError as exc:
-        return CheckResult(name, WARN, str(exc))
+        return CheckResult(name, WARN, str(exc) + unseen)
     if not details:
-        return CheckResult(name, SKIP, "no audit outbox on this host")
+        return CheckResult(name, SKIP, "no audit outbox of the core on this host" + unseen)
     if any(d.get("quarantine_full") for d in details.values()):
         # A full quarantine takes no entry: the next refused row holds the source for good.
-        return CheckResult(name, FAIL, "; ".join(problems), details)
+        return CheckResult(name, FAIL, "; ".join(problems) + unseen, details)
     if problems:
-        return CheckResult(name, WARN, "; ".join(problems), details)
+        return CheckResult(name, WARN, "; ".join(problems) + unseen, details)
     waiting = sum(d["rows"] for d in details.values())
     return CheckResult(
-        name, PASS, f"{waiting} rows waiting, none for long, nothing in quarantine", details
+        name, PASS,
+        f"outboxes of the core: {waiting} rows waiting, none for long, nothing in quarantine"
+        + unseen, details,
     )
 
 

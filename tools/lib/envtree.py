@@ -158,6 +158,8 @@ def init(
     common.ensure_dir(config_dir / "overrides")
     common.ensure_dir(config_dir / "overrides" / "addons")
     common.ensure_dir(config_dir / "certs")
+    # Certificates only, mounted into services that run as accounts of their own.
+    common.share_dir(config_dir / "certs")
     common.ensure_dir(config_dir / "infra" / "nginx" / "nginx-data")
     common.ensure_dir(config_dir / "infra" / "nginx" / "nginx-letsencrypt")
     # Bind mounts of the rag profile's ingester. Created here, as the user

@@ -39,6 +39,7 @@ import time
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from urllib.parse import urlsplit
 
 import yaml
 
@@ -118,16 +119,61 @@ def ca_paths(config_dir: Path) -> tuple[Path, Path]:
 
 
 def trust_bundle_path(config_dir: Path) -> Path:
-    """The platform CA and the edge CA in one PEM file, for the services that reach the
-    edge's host names from their containers (lib/edge_reach.py). Public certificates
-    only, so it sits in `certs/` next to the two it is made of."""
+    """The platform CA, the edge CA and, with a public issuer name, this host's public
+    roots in one PEM file, for the services that reach the edge's host names from their
+    containers (lib/edge_reach.py). Public certificates only, so it sits in `certs/` next
+    to the two CAs."""
     return config_dir / "certs" / "edge-trust.crt"
+
+
+# Where a system keeps the root certificates it trusts, as one PEM file: Debian and Ubuntu
+# (also the image of papaia-manager, which runs papaia-ctl too), Fedora and RHEL, openSUSE,
+# Alpine and macOS. The first one with a certificate counts.
+PUBLIC_ROOTS = (
+    "/etc/ssl/certs/ca-certificates.crt",
+    "/etc/pki/tls/certs/ca-bundle.crt",
+    "/etc/pki/ca-trust/extracted/pem/tls-ca-bundle.pem",
+    "/etc/ssl/ca-bundle.pem",
+    "/etc/ssl/cert.pem",
+)
+_PEM_RE = re.compile(
+    r"-----BEGIN CERTIFICATE-----\n[A-Za-z0-9+/=\n]+-----END CERTIFICATE-----"
+)
+
+
+def public_roots() -> list[str]:
+    """The root certificates this host trusts, one PEM block each; none when the host has
+    no such file."""
+    for name in PUBLIC_ROOTS:
+        try:
+            text = Path(name).read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            continue
+        found = _PEM_RE.findall(text.replace("\r\n", "\n"))
+        if found:
+            return found
+    return []
+
+
+def public_issuer(root: dict[str, str]) -> bool:
+    """Whether the identity provider has a name a public CA can certify: any but one below
+    `localhost`. An operator may set such a certificate on its host at the proxy."""
+    try:
+        host = (urlsplit(root.get("OIDC_ISSUER", "").strip()).hostname or "").lower()
+    except ValueError:
+        return False
+    return bool(host) and host != "localhost" and not host.endswith(".localhost")
 
 
 def write_trust_bundle(config_dir: Path) -> Path | None:
     """Writes `certs/edge-trust.crt` from the platform CA (`certs/local-ca.crt`) and the
-    edge CA, whichever exist; the path, or None (and no file) when neither does. The file
-    is only rewritten when its content changes."""
+    edge CA, whichever exist, with the public roots of this host when the issuer has a
+    public name; the path, or None (and no file) when neither CA exists. The file is only
+    rewritten when its content changes.
+
+    The public roots are in it because most services trust the file they are given and
+    nothing besides: with a certificate of a public CA on the issuer's host they could not
+    reach the identity provider otherwise."""
     certs = config_dir / "certs"
     parts = []
     for source in (certs / "local-ca.crt", ca_paths(config_dir)[0]):
@@ -137,6 +183,10 @@ def write_trust_bundle(config_dir: Path) -> Path | None:
             continue
         if text and text not in parts:
             parts.append(text)
+    if parts and public_issuer(common.parse_env_file(config_dir / ".env")):
+        # A host that trusts one of the two CAs itself lists it among its roots.
+        known = "\n".join(parts)
+        parts += [block for block in public_roots() if block not in known]
     path = trust_bundle_path(config_dir)
     if not parts:
         path.unlink(missing_ok=True)
