@@ -160,11 +160,17 @@ An add-on requests certificates for the services of its own compose file: the `n
 entry is a service there. Neither that name nor a `server.dns` name is one that the core
 or another installed add-on holds: a name of the core's PKI requests, of its compose files or
 its catalogue, a name another add-on asks for, or a service of another add-on's compose
-file. A `server.dns` name is also its own: the name of a service of its compose file, its own
-name, a name that starts with `<add-on>-`, or one with the add-on's name as a label below the
-first (`gateway.<add-on>.internal`). A certificate of the platform CA proves the name of a
-service, and a client certificate carries `CN=<service>`, by which the peer authorizes it: an
-add-on must not hold one for the name of a core service or of another module.
+file. A `server.dns` name is also its own: the name of a service of its compose file, its own name,
+or a name that starts with `<add-on>-`. Every such name, and the `name` of each entry (the `CN`),
+is one plain label: no dot, so no public suffix, no host below a public domain and no IP
+literal; no wildcard; no upper case and no trailing dot; not all digits (a resolver reads `127`
+as an address); no IDNA or punycode label (`xn--`, or `--` in the third and fourth place). The
+core's services trust the platform CA next to the public roots for calls to the outside, and the
+CA has no name constraints, so a certificate of it for `login.example.com` would let a service
+that answers to that name on a shared network stand in for the real one. A certificate of the platform CA proves the name of a service, and a client certificate carries
+`CN=<service>`, by which the peer authorizes it: an add-on must not hold one for the name of a
+core service or of another module. (Requests of the core's own `pki.yaml` files are not bound by
+this: they ship with the release.)
 
 Of an add-on's compose file, `docker-compose.yml`, the services are read as the core reads
 the compose files of add-ons everywhere (the merge tags `!reset` and `!override` are read as
