@@ -526,3 +526,19 @@ def test_an_operator_file_named_like_a_link_override_stays(tmp_path):
     _generate(config_dir)
     assert mine.is_file() and module_mine.is_file()
     assert not gen_override.link_override_path(config_dir, "paperless", "papaia-flow").exists()
+
+
+def test_a_compose_file_whose_services_cannot_be_determined_leaves_out_that_link_only(
+    tmp_path, capsys
+):
+    """An `include:` that names a missing file: the add-on's names cannot be judged, so it is
+    named in a warning and gets no link; the render is not stopped."""
+    config_dir = _world(tmp_path)
+    compose = tmp_path / "addons-src" / "paperless" / "docker-compose.yml"
+    compose.write_text(yaml.safe_dump({"include": ["missing.yml"],
+                                       "services": {"mcp": {}, "db": {}}}))
+    gen_override.generate_addon_join_overrides(config_dir, REAL_REPO)
+    err = capsys.readouterr().err
+    assert "add-on 'paperless' does not link to 'papaia-flow'" in err
+    assert "cannot be determined" in err and "cannot be worked out" not in err
+    assert not gen_override.link_override_path(config_dir, "paperless", "papaia-flow").exists()

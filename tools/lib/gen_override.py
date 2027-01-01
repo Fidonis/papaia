@@ -853,9 +853,11 @@ def _service_links(config_dir, repo_root, addon_azp, envtree, module_tls, pki, r
                 try:
                     dns = module_tls.server_names(
                         manifest.get("pki"), addon, f"{addon}: pki", addon=True,
-                        context=pki.request_context(addon, path, config_dir, repo_root),
+                        context=pki.request_context(
+                            addon, path, config_dir, repo_root, earlier_only=True
+                        ),
                     ).get(service, ())
-                except module_tls.ModuleTlsError as exc:
+                except (module_tls.ModuleTlsError, pki.PkiError) as exc:
                     why = str(exc)
                 else:
                     if service not in dns:
