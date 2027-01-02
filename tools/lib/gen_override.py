@@ -518,6 +518,15 @@ def generate_overrides(config_dir: Path, repo_root: Path | None = None) -> list[
         raise RenderError(str(exc)) from None
     if search is not None:
         written.append(search)
+    # The sandbox's way out and revocation list (lib/sandbox_profile.py).
+    from . import sandbox_profile  # it imports egress, as this module does
+
+    try:
+        sandbox = sandbox_profile.generate_override(config_dir)
+    except sandbox_profile.SandboxProfileError as exc:
+        raise ValueError(f"sandbox: {exc}") from None
+    if sandbox is not None:
+        written.append(sandbox)
     # The services that read the identity provider's configuration at its public address
     # reach the bundled proxy's edge and trust its CA (lib/edge_reach.py).
     from . import edge_reach  # edge_pki reaches this module through the render path
@@ -1283,6 +1292,7 @@ _LOCAL_CA_VARIABLES: dict[str, tuple[str, ...]] = {
     "qdrant-mcp": ("OIDC_JWKS_URL",),
     "qdrant-ingest": ("QI_OIDC_JWKS_URL",),
     "mcp-websearch": ("OIDC_JWKS_URL",),
+    "mcp-sandbox": ("OIDC_JWKS_URL",),
 }
 
 

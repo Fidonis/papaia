@@ -88,6 +88,8 @@ CORE_PROFILES: dict[str, tuple[str, str]] = {
     "manager": ("papaia-manager", "src/manager"),
     # The web search server of the workplace (audience mcp-websearch, Fidonis/papaia#925).
     "web-search-mcp": ("papaia-websearch", "src/ai/websearch"),
+    # The sandbox for code a model wrote (audience mcp-sandbox, ADR 0061).
+    "sandbox": ("papaia-sandbox", "src/ai/sandbox"),
 }
 # Audiences whose server reads its list from a folder of its own instead of
 # `security/addon-azp/<audience>/`: papaia-manager mounts the whole configuration

@@ -185,7 +185,8 @@ KEY_VOLUMES: dict[str, str] = {
 }
 # The copy of the revocation list the add-ons read: papaia-lifecycle writes it again every
 # 15 s, and it names persons, so no archive needs it.
-EXCLUDED_CORE_VOLUMES = frozenset(KEY_VOLUMES) | {"papaia-revocations"}
+# The sandbox's volume between its two containers holds sockets only, made anew at every start.
+EXCLUDED_CORE_VOLUMES = frozenset(KEY_VOLUMES) | {"papaia-revocations", "papaia-sandbox-control"}
 # Volumes of an optional profile that a backup takes like any other core volume, but only where
 # they exist. They are not in the list of declared volumes (`resolve_core_volumes`), so the plan
 # of an installation without the profile lists nothing for them, skipped or otherwise; the

@@ -78,6 +78,7 @@ See [`0000-template.md`](./0000-template.md).
 | [0057](./0057-move-an-installation-to-agentgateway-at-its-upgrade-when-nothing-stays-behind.md) | Move an installation to agentgateway at its upgrade when nothing stays behind | Proposed | 2026-12-31 |
 | [0058](./0058-apply-the-erasure-journal-of-the-search-server-from-the-host.md) | Apply the erasure journal of the search server from the host | Proposed | 2026-12-31 |
 | [0059](./0059-run-a-second-exit-on-the-node-of-a-remote-model-gateway.md) | Run a second exit on the node of a model gateway away from the controller | Proposed | 2027-01-01 |
+| [0061](./0061-run-model-written-code-in-a-sandbox-without-privileges.md) | Run model-written code in a sandbox that needs no privilege | Proposed | 2026-12-31 |
 | [0062](./0062-run-a-key-service-next-to-the-connection-registry.md) | Run a key service next to the connection registry | Proposed | 2027-01-01 |
 
 ## Reserved numbers

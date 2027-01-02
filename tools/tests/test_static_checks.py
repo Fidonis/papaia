@@ -109,7 +109,13 @@ def test_every_exception_names_place_input_reason_expiry_and_approver():
     entries = document["exception"]
     assert entries
     for entry in entries:
-        assert entry["input"] in {"fixed", "operator-config"}, entry
+        assert entry["input"] in {"fixed", "operator-config", "isolated-execution"}, entry
+        if entry["input"] == "isolated-execution":
+            # Only the sandbox's executor runs code a model wrote (ADR 0061).
+            assert entry["isolated_service"] == "papaia-sandbox-executor", entry
+            assert entry["path"].startswith("src/ai/sandbox/executor/"), entry
+        else:
+            assert "isolated_service" not in entry, entry
         assert len(entry["reason"]) >= 40, entry
         assert entry["expires"].year <= 2027, entry
         assert entry["path"].startswith(tuple(f"{p}/" for p in STATIC_PATHS)), entry

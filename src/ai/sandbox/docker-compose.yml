@@ -1,0 +1,157 @@
+# ═══════════════════════════════════════════════════════════════════════════
+# papAIa — sandbox · code execution for persons of the workplace
+# by Fidonis GmbH · https://fidonis.de
+# ═══════════════════════════════════════════════════════════════════════════
+# Profile sandbox, off by default (`papaia-ctl setup --sandbox`; docs/sandbox.md, ADR 0061).
+# Code written by a model is untrusted. Two services, so that what runs it holds nothing
+# worth taking:
+#   mcp-sandbox               checks the person, records the audit, holds the files of the
+#                             conversations in memory. It runs no code and parses no file.
+#   papaia-sandbox-executor   runs the code: no network at all, no secret, no configuration,
+#                             read-only, without capabilities, with memory, CPU, process
+#                             and disk limits. It asks the gateway for its jobs over a
+#                             Unix socket on a volume of the two.
+# No Docker socket, no privileged container. No published port.
+#
+# The settings come from src/.env (compose interpolation); empty means the default.
+# Log rotation for every service (json-file, at most 5 x 10 MiB per container; README
+# "Logs and log rotation").
+x-papaia-logging: &papaia-logging
+  driver: json-file
+  options:
+    max-size: "10m"
+    max-file: "5"
+
+services:
+  mcp-sandbox:
+    logging: *papaia-logging
+    image: ghcr.io/fidonis/papaia-sandbox:1.16.1@sha256:77d6464e1616b90498e4ad35436fb9d35126939896f6d9daef4b5b520388ae79
+    restart: unless-stopped
+    environment:
+      # The token check: issuer exact, signing keys at the identity provider's internal
+      # address. Cleared through docker-compose.ssl-cert.override.yml with AUTH_PROVIDER=
+      # external_oidc, where the keys are read from the provider's discovery document.
+      OIDC_ISSUER:   ${OIDC_ISSUER}
+      OIDC_JWKS_URL: ${OIDC_JWKS_URL:-}
+      # The local CA of the bundled Keycloak and the company roots; a file that is not
+      # there is left out.
+      SANDBOX_OIDC_CA_FILES: /certs/local-ca.crt,/certs/trust/ca-bundle.pem
+      # The clients a confirmed pairing releases for mcp-sandbox (folder mounted below).
+      # Missing or unreadable, nobody is allowed.
+      SANDBOX_ALLOWLIST_FILE: /run/papaia/authz/azp-allowlist.json
+      # The server certificate of the platform PKI (pki.yaml).
+      SANDBOX_TLS_CERT_FILE: /run/papaia/pki/tls.crt
+      SANDBOX_TLS_KEY_FILE: /run/papaia/pki/tls.key
+      SANDBOX_TLS_CA_FILE: /run/papaia/pki/ca.crt
+      # The audit source mcp-sandbox: an outbox on the volume below, delivered to
+      # papaia-audit over mutual TLS with the client certificate `start` issues.
+      SANDBOX_AUDIT_OUTBOX: /var/lib/papaia-sandbox/outbox.db
+      SANDBOX_AUDIT_URL: https://papaia-audit:8443/v1/ingest
+      SANDBOX_AUDIT_CERT_FILE: /run/papaia/audit/client.crt
+      SANDBOX_AUDIT_KEY_FILE: /run/papaia/audit/client.key
+      SANDBOX_AUDIT_CA_FILE: /run/papaia/audit/ca.crt
+      # The platform halt (docs/halt.md), mounted below; in the suite the folder is
+      # required.
+      PAPAIA_MODE: suite
+      PAPAIA_HALT_DIR: /run/papaia-halt
+      # The hosts code may reach, for run_code_online. Empty: no network at all.
+      SANDBOX_NETWORK_ALLOW: ${SANDBOX_NETWORK_ALLOW:-}
+      SANDBOX_EXECUTORS: ${SANDBOX_EXECUTORS:-}
+      SANDBOX_TIMEOUT_SECONDS: ${SANDBOX_TIMEOUT_SECONDS:-}
+      SANDBOX_FILE_TTL_MINUTES: ${SANDBOX_FILE_TTL_MINUTES:-}
+      SANDBOX_STORE_MB: ${SANDBOX_STORE_MB:-}
+      SANDBOX_MAX_FILE_MB: ${SANDBOX_MAX_FILE_MB:-}
+      SANDBOX_SESSION_MB: ${SANDBOX_SESSION_MB:-}
+      SANDBOX_CALLS_PER_MINUTE: ${SANDBOX_CALLS_PER_MINUTE:-}
+      # With the profile lifecycle on this host, docker-compose.sandbox.override.yml
+      # (written at `start`) adds SANDBOX_REVOCATIONS_DIR and its volume: the revocation
+      # list is then required (docs/lifecycle.md).
+    volumes:
+      # The folders, not the files: each is replaced atomically.
+      - ${PAPAIA_CONFIG_DIR}/certs:/certs:ro
+      - ${PAPAIA_CONFIG_DIR}/pki/core/mcp-sandbox:/run/papaia/pki:ro
+      - ${PAPAIA_CONFIG_DIR}/security/addon-azp/mcp-sandbox:/run/papaia/authz:ro
+      - ${PAPAIA_CONFIG_DIR}/infra/audit/clients/mcp-sandbox:/run/papaia/audit:ro
+      # The platform halt (docs/halt.md): the folder, never the file, which is replaced
+      # by a rename. `render` makes it; Compose must not.
+      - type: bind
+        source: ${PAPAIA_CONFIG_DIR}/state
+        target: /run/papaia-halt
+        read_only: true
+        bind:
+          create_host_path: false
+      # The audit outbox: nothing else is stored.
+      - papaia-sandbox-audit:/var/lib/papaia-sandbox
+      # The socket the executors connect to.
+      - papaia-sandbox-control:/run/papaia-sandbox
+    healthcheck:
+      test: ["CMD", "python3", "-I", "/opt/papaia-sandbox/gateway.py", "health"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 30s
+    read_only: true
+    # The files of the conversations are held in memory: SANDBOX_STORE_MB plus the server.
+    mem_limit: ${SANDBOX_GATEWAY_MEMORY_MB:-768}m
+    # As much as mem_limit: no page of them is swapped to disk.
+    memswap_limit: ${SANDBOX_GATEWAY_MEMORY_MB:-768}m
+    pids_limit: 256
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    networks:
+      # The workplace and the identity provider's signing keys.
+      - papaia-net
+      # Only for papaia-audit:8443, the delivery of its outbox.
+      - papaia-audit-ingest-net
+    labels:
+      de.fidonis.module: papaia-sandbox
+      de.fidonis.role:   mcp-server
+    profiles: [sandbox]
+
+  papaia-sandbox-executor:
+    logging: *papaia-logging
+    image: ghcr.io/fidonis/papaia-sandbox-executor:1.16.1@sha256:0c8292488187cc29c3ccabc6cdc35722d25c19480338f47020c1fc9e506b2a16
+    restart: unless-stopped
+    # No interface but loopback, whatever the operator sets: run_code_online goes through
+    # the gateway's socket to papaia-egress.
+    network_mode: none
+    environment:
+      SANDBOX_TIMEOUT_SECONDS: ${SANDBOX_TIMEOUT_SECONDS:-}
+      SANDBOX_MEMORY_MB: ${SANDBOX_MEMORY_MB:-}
+      SANDBOX_DISK_MB: ${SANDBOX_DISK_MB:-}
+      SANDBOX_CPUS: ${SANDBOX_CPUS:-}
+      SANDBOX_MAX_FILE_MB: ${SANDBOX_MAX_FILE_MB:-}
+      SANDBOX_SESSION_MB: ${SANDBOX_SESSION_MB:-}
+    volumes:
+      # Read-only: it connects to the gateway's socket and can change nothing there.
+      - papaia-sandbox-control:/run/papaia-sandbox:ro
+    read_only: true
+    # The only places a run can write to, in memory and counted against mem_limit; each is
+    # emptied after every run. Empty files take memory and no size: nr_inodes bounds them.
+    tmpfs:
+      - /work:uid=65532,gid=65532,mode=0700,size=${SANDBOX_DISK_MB:-256}m,nr_inodes=16384
+      - /tmp:mode=1777,size=64m,nr_inodes=4096
+      - /dev/shm:mode=1777,size=64m,nr_inodes=1024
+    mem_limit: ${SANDBOX_MEMORY_MB:-1024}m
+    memswap_limit: ${SANDBOX_MEMORY_MB:-1024}m
+    cpus: ${SANDBOX_CPUS:-1}
+    pids_limit: 128
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    # The supervisor itself is process 1: no init process whose signals or memory a run
+    # could reach, and `kill(-1)` ends everything a run started.
+    init: false
+    stop_grace_period: 2s
+    # One run at a time per container.
+    deploy:
+      replicas: ${SANDBOX_EXECUTORS:-2}
+    labels:
+      de.fidonis.module: papaia-sandbox
+      de.fidonis.role:   sandbox
+    profiles: [sandbox]
+
+volumes:
+  papaia-sandbox-audit:
+  papaia-sandbox-control:

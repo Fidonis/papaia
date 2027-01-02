@@ -203,6 +203,13 @@ CATALOGUE: dict[str, ServiceSpec] = {
             start_group=2,
         ),
         ServiceSpec(
+            "sandbox",
+            "Code sandbox (mcp-sandbox)",
+            ("sandbox",),
+            (),
+            start_group=2,
+        ),
+        ServiceSpec(
             "localai",
             "LocalAI",
             ("localai",),
@@ -329,10 +336,11 @@ CATALOGUE: dict[str, ServiceSpec] = {
 # the rendered catalog from it and shares its network with me-web, papaia-memory mounts its
 # secrets and shares its key with the gateway through it, papaia-work-bff
 # mounts the catalog, the halt folder, its audit certificate and its azp list from it, and
-# mcp-websearch the last three.
+# mcp-websearch the last three; mcp-sandbox mounts its azp list and audit certificate
+# from it.
 CONTROLLER_ONLY = (
     "manager", "rag", "knowledge-map", "egress", "audit", "me", "work", "connect",
-    "web-search-mcp", "memory",
+    "web-search-mcp", "memory", "sandbox",
 )
 
 # The two model gateways. A distributed installation runs one of them: both serve the
@@ -369,6 +377,7 @@ CORE_OVERRIDES = (
     "docker-compose.litellm-config.override.yml",
     "docker-compose.librechat-config.override.yml",
     "docker-compose.web-search.override.yml",
+    "docker-compose.sandbox.override.yml",
     # The networks of the profile rag (lib/rag_network.py).
     "docker-compose.rag-net.override.yml",
     # The registry's way to papaia-egress (lib/connect_network.py).

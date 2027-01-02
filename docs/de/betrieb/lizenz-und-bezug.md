@@ -31,7 +31,7 @@ Nutzung nötig ist, Hinweis zum Bezug.
 | Assistant | MIT | ja | nein | Images über die Zugangsdaten der Lieferung (Abschnitt 3) |
 | Mein Bereich | MIT | ja | nein | Image `ghcr.io/fidonis/papaia-me` (persönlicher Bereich `me-web` und Einstellungsspeicher `prefs`, Profil `me`) über die Zugangsdaten der Lieferung (Abschnitt 3) |
 | Arbeitsplatz | MIT | ja | nein | öffentliches Repo `Fidonis/papaia-work`, Images `ghcr.io/fidonis/papaia-work-web` (Oberfläche `work-web`) und `ghcr.io/fidonis/papaia-work-bff` (Anmeldung, Unterhaltungen, Werkzeuge und Modellaufrufe), Profil `work` |
-| Kit | MIT | ja | nein | Bibliothek der Module; Version 0.6.0 (Commit `a4323c7`) liegt im Kern als Paket unter `tools/vendor/papaia-kit/<version>/` (nur Entwicklungswerkzeug, nicht Teil von `papaia-ctl` oder eines Images); `LICENSE` liegt im Paket |
+| Kit | MIT | ja | nein | Bibliothek der Module; Version 0.7.0 (Commit `763c067`) liegt im Kern als Paket unter `tools/vendor/papaia-kit/<version>/` (nur Entwicklungswerkzeug, nicht Teil von `papaia-ctl` oder eines Images); `LICENSE` liegt im Paket |
 | Verbindungsregister | MIT | ja | nein | öffentliches Repo `Fidonis/papaia-connect`, Image `ghcr.io/fidonis/papaia-connect` (Verbindungsregister `connect` und Migrationsschritt `connect-migrate`, Profil `connect`) |
 | KI-Landkarte | MIT | ja | nein | Image `ghcr.io/fidonis/papaia-knowledge-map` |
 | Add-on-Sammlung | MIT | ja | nein | öffentliches Repo `Fidonis/papaia-addons`; die Fremdprodukte der Add-ons stehen in Abschnitt 1.2, n8n in Abschnitt 2 |
@@ -54,6 +54,8 @@ Eigene Images des Kerns (MIT, Hinweisdateien im Image unter `/usr/share/licenses
 | `ghcr.io/fidonis/papaia-docker-gate` | MIT | Vermittler zum Docker-Socket für den Manager |
 | `ghcr.io/fidonis/papaia-extract` | MIT | Textextraktion für den Arbeitsplatz; Basis `python` (PSF-2.0) |
 | `ghcr.io/fidonis/papaia-websearch` | MIT | Websuche für Personen des Arbeitsplatzes; Basis `python` (PSF-2.0); Komponenten in der Hinweisdatei des Images |
+| `ghcr.io/fidonis/papaia-sandbox` | MIT | Code-Sandbox: Prüfung, Audit und Dateien; Basis `python` (PSF-2.0); Komponenten in der Hinweisdatei des Images |
+| `ghcr.io/fidonis/papaia-sandbox-executor` | MIT | Code-Sandbox: Ausführung; Basis `python` (PSF-2.0) mit numpy, pandas, matplotlib u. a.; Komponenten in der Hinweisdatei des Images |
 | `ghcr.io/fidonis/jina-reranker-api` | Apache-2.0 | Umsortierung der Suchtreffer; Modell nach Abschnitt 1.3 |
 | `ghcr.io/fidonis/qdrant-ingest` | MIT | geplante Übernahme von Dokumenten in Qdrant |
 

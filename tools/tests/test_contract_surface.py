@@ -418,6 +418,10 @@ ATTACHABLE_SERVICES = {
     # (compat.NEVER_ATTACHABLE). SearXNG and Firecrawl moved to the profile `web-search`,
     # which is on wherever `librechat-websearch` is. Additive: no ADDON_API bump.
     "mcp-websearch": ["web-search-mcp"],
+    # The sandbox (ADR 0061): the workplace alone calls its gateway, the executors have no
+    # network, and no add-on may attach either (compat.NEVER_ATTACHABLE). Additive.
+    "mcp-sandbox": ["sandbox"],
+    "papaia-sandbox-executor": ["sandbox"],
     # Mein Bereich and the preference store (addon_api 8, ADR 0020). Add-ons attach
     # `prefs` or `me-web`; the database is on papaia-prefs-db-net with prefs alone
     # (compat.NEVER_ATTACHABLE).

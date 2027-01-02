@@ -72,6 +72,7 @@ class SetupArgs:
     enable_voice: bool | None = None  # None = sticky / no change
     enable_knowledge_map: bool | None = None  # None = sticky / no change
     enable_memory: bool | None = None  # None = sticky / no change
+    enable_sandbox: bool | None = None  # None = sticky / no change
     # None = on for a first setup (fresh_init), sticky / no change afterwards
     enable_me: bool | None = None
     # The account page of an external identity provider (ME_ACCOUNT_URL); None = sticky.
@@ -1565,6 +1566,14 @@ def resolve_memory(tree: EnvTree, args: SetupArgs) -> EnvTree:
     if args.enable_memory is None:
         return tree
     return _toggle_profile(tree, "memory", args.enable_memory)
+
+
+def resolve_sandbox(tree: EnvTree, args: SetupArgs) -> EnvTree:
+    """Add or remove the `sandbox` Compose profile (ADR 0061) based on the operator's
+    choice; sticky when `enable_sandbox` is None."""
+    if args.enable_sandbox is None:
+        return tree
+    return _toggle_profile(tree, "sandbox", args.enable_sandbox)
 
 
 def resolve_model_gateway(tree: EnvTree, args: SetupArgs) -> EnvTree:
