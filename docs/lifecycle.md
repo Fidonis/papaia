@@ -551,7 +551,8 @@ persons back after `restore`, `rollback` or `recover-snapshot`
 ([person-requests.md](person-requests.md#erasure-check-after-a-restore)), it writes
 `startgate-hold.json` (`papaia.startgate-hold/1`: `{reason, findings, correlation_id, at}`,
 0600) to the service's key volume through `docker exec … lifecycle.py startgate-hold`
-(one JSON object on stdin). While the file is there, a lease that would be `open` is
+(one JSON object on stdin), and looks at Keycloak again for two minutes: when the replay
+erased the accounts meanwhile, the check lifts the hold itself. While the file is there, a lease that would be `open` is
 `closed` with the code `BLOCKED`; a file that cannot be read holds as well. The hold is a
 file of its own, so `startgate-state.json` keeps its format and stays readable for an
 older image. The health report carries it as `startgate.hold` (counts only) and `doctor

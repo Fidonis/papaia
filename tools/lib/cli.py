@@ -41,6 +41,7 @@ from . import (
     addon_dropped_roles,
     addon_forget,
     addon_names,
+    addon_owner,
     audit,
     backup,
     backup_crypt,
@@ -126,6 +127,7 @@ from . import (
     support,
     topology,
     upgrade,
+    upgrade_fetch,
     upgrade_stages,
     work_history,
     work_presets,
@@ -1964,7 +1966,7 @@ def _upgrade_unlisted(problems: list[images.Problem], owners: list[str | None],
         if manifest is None or not isinstance(manifest, dict):
             print(f"ERROR: {error or 'add-on manifest is not a mapping'}", file=sys.stderr)
             return 2
-        print(f"Add-on {name} runs image(s) whose repositories the bill of materials of the "
+        print(f"Add-on {name} has image(s) whose repositories the bill of materials of the "
               "target does not list:")
         for line in images.addon_disclosure(name, addon_path, manifest, refs):
             print(line)
@@ -1985,7 +1987,8 @@ def _unlisted_hint(problems: list[images.Problem], owners: list[str | None]) -> 
     for name in sorted(n for n, all_unlisted in refused.items() if all_unlisted):
         print(f"Add-on {name} is not part of the target's delivery. If you trust it, re-run "
               f"'papaia-ctl upgrade' with --accept-unlisted-images={name}: exactly the digests "
-              "it runs now are then accepted for it, and the decision is audited.",
+              "it runs now, and with --addon-path those of its new version, are then accepted "
+              "for it, and the decision is audited.",
               file=sys.stderr)
 
 
@@ -2444,6 +2447,19 @@ def cmd_npm_provision(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_module_tls_release(args: argparse.Namespace) -> int:
+    """Write the override of the platform certificates again and print `released` when it is
+    not needed any more (gen_override.generate_module_tls_override)."""
+    try:
+        path = gen_override.generate_module_tls_override(Path(args.config_dir))
+    except ValueError as exc:
+        print(f"ERROR: {exc}", file=sys.stderr)
+        return 2
+    if path is None:
+        print("released")
+    return 0
+
+
 def cmd_proxy_list(args: argparse.Namespace) -> int:
     """Host name -> internal target for every interface (lib/ingress.py): what an
     external proxy forwards, what the bundled proxy serves."""
@@ -2897,7 +2913,7 @@ def cmd_erasure_verify_plan(args: argparse.Namespace) -> int:
 
 def cmd_erasure_verify_finish(args: argparse.Namespace) -> int:
     """Compare, record, hold or lift the start gate; exit 0 clean, 1 findings, 2 not
-    every part checked."""
+    every part checked. After a restore 4 while the gate is held, 5 when it could not be."""
     from . import erasure_verify as ev
 
     config_dir, repo_root = Path(args.config_dir), Path(args.repo_root)
@@ -2908,6 +2924,8 @@ def cmd_erasure_verify_finish(args: argparse.Namespace) -> int:
         print(f"ERROR: {exc}", file=sys.stderr)
         return 2
     print(json.dumps(result, sort_keys=True) if args.json else ev.render(result))
+    if result["trigger"] is not None and result["hold"] in ("set", "kept", "failed"):
+        return ev.NOT_HELD if result["hold"] == "failed" else ev.HELD
     return int(result["exit_code"])
 
 
@@ -3621,7 +3639,14 @@ def cmd_restore_resolve(args: argparse.Namespace) -> int:
         selection = backup.resolve_selection(manifest, args.only) if args.only else None
         restored = (selection.artifacts if selection is not None
                     else backup.manifest_artifacts(manifest))
-        # Before the confirmation and before anything is touched.
+        # Before the confirmation and before anything is touched. In a distributed installation
+        # the volumes are on the nodes, which this host's Docker does not see.
+        if not topology.is_distributed(config_dir):
+            problem = addon_owner.restore_refusal(
+                config_dir, Path(args.repo_root), restored, whole=not args.only)
+            if problem:
+                print(f"ERROR: {problem}", file=sys.stderr)
+                return 2
         host_restore.check_request_log_can_be_erased(
             config_dir, Path(args.repo_root), restored, whole=not args.only)
         warnings.extend(host_restore.check_erased_stay_erased(
@@ -3687,10 +3712,12 @@ def cmd_erasure_probe(args: argparse.Namespace) -> int:
         entry, _warnings = backup.resolve_restore_point(backup_dir, args.restore_point)
         manifest = backup.read_manifest(backup.snapshot_path(backup_dir, entry))
         correlation_id = module_actions.env_correlation()
+        # The index entry stands in for a manifest that names no creation time.
+        manifest["created_at"] = manifest.get("created_at") or entry.get("created_at")
         result = host_restore.erasure_probe(
             config_dir, Path(args.repo_root), backup_dir,
             restore_point=str(entry.get("id")),
-            created_at=str(manifest.get("created_at") or entry.get("created_at") or ""),
+            manifest=manifest,
             correlation_id=correlation_id,
             addons=_addon_list(args.addons),
         )
@@ -4241,6 +4268,16 @@ def cmd_restore_selectors(args: argparse.Namespace) -> int:
 # ─────────────────────────────────────────────────────────────────────────
 
 
+def cmd_upgrade_fetch(args: argparse.Namespace) -> int:
+    """Fetch the release tags (lib/upgrade_fetch.py). Exit 1 when that failed, with the
+    reason on standard output: the caller goes on with the tags of the checkout."""
+    reason = upgrade_fetch.fetch_tags(Path(args.repo_root))
+    if reason is None:
+        return 0
+    print(reason)
+    return 1
+
+
 def cmd_upgrade_resolve(args: argparse.Namespace) -> int:
     """Decide the target release from the tag list bash collected.
 
@@ -4706,6 +4743,19 @@ def cmd_upgrade_stage(args: argparse.Namespace) -> int:
             plain = us.restore_point_is_plain(config_dir, state["restore_point"])
             print(f"R0_PLAIN\t{int(plain)}")
             print(f"CORE_DUE\t{int(core_due)}")
+        elif args.action == "moved":
+            # The add-ons a stage upgrades: of the plan in --steps-file (stage 0), else of
+            # the run in progress, those whose stage has not completed.
+            if args.steps_file:
+                steps = json.loads(Path(args.steps_file).read_text(encoding="utf-8"))
+                state = None
+            else:
+                state = us.load_state(config_dir)
+                running = state is not None and state["finished"] is None \
+                    and state["abandoned"] is None
+                steps = state["steps"] if running else []
+            for name, path in us.moved_addons(steps, state):
+                print(f"MOVED\t{name}\t{path}")
         elif args.action == "steps":
             deployed = deployment.load(config_dir)
             state, stages = us.steps_to_run(
@@ -5909,6 +5959,10 @@ def build_parser() -> argparse.ArgumentParser:
     p_names_check.add_argument("--name", required=True)
     p_names_check.set_defaults(func=cli_addon.cmd_addon_names_check)
 
+    p_open_values = sub.add_parser("addon-open-values")
+    p_open_values.add_argument("--name", required=True)
+    p_open_values.set_defaults(func=cli_addon.cmd_addon_open_values)
+
     p_account_folders = sub.add_parser("addon-account-folders")
     p_account_folders.add_argument("--name", required=True)
     p_account_folders.set_defaults(func=cli_addon.cmd_addon_account_folders)
@@ -6249,6 +6303,9 @@ def build_parser() -> argparse.ArgumentParser:
     p_npm.add_argument("--profiles", default="")
     p_npm.set_defaults(func=cmd_npm_provision)
 
+    p_tls_release = sub.add_parser("module-tls-release")
+    p_tls_release.set_defaults(func=cmd_module_tls_release)
+
     p_secrets_rotate = sub.add_parser("secrets-rotate")
     p_secrets_rotate.add_argument("--target", required=True)
     p_secrets_rotate.add_argument("--correlation-id", default=None)
@@ -6454,6 +6511,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     p_addon_project = sub.add_parser("addon-project")
     p_addon_project.add_argument("--name", required=True)
+    p_addon_project.add_argument("--check", choices=("own", "install"))
     p_addon_project.set_defaults(func=cli_addon.cmd_addon_project)
 
     p_late_joins = sub.add_parser("addon-late-joins")
@@ -6553,6 +6611,9 @@ def build_parser() -> argparse.ArgumentParser:
     p_backup_delete.add_argument("--restore-point", action="append", required=True)
     p_backup_delete.set_defaults(func=cmd_backup_delete)
 
+    p_upgrade_fetch = sub.add_parser("upgrade-fetch")
+    p_upgrade_fetch.set_defaults(func=cmd_upgrade_fetch)
+
     p_upgrade_resolve = sub.add_parser("upgrade-resolve")
     p_upgrade_resolve.add_argument("--tags-file", required=True)
     p_upgrade_resolve.add_argument("--version", default=None)
@@ -6594,7 +6655,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_upgrade_stage.add_argument(
         "action",
         choices=["plan", "identity-check", "restore-point", "kept-key", "begin", "block", "record",
-                 "resume-check", "steps", "finish", "release-lock", "finalize",
+                 "resume-check", "steps", "moved", "finish", "release-lock", "finalize",
                  "rollback-plan", "rollback-scope", "rollback-env", "rollback-volumes",
                  "rollback-addon-volumes", "rollback-journals", "rollback-done"],
     )

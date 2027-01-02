@@ -12,6 +12,148 @@ based on merged pull requests; this file mirrors the published releases.
 
 <!-- Updated automatically by release-drafter as PRs are merged to `main`. -->
 
+## [1.16.2] - 2027-01-02
+
+Release of suite 1.16.2: corrections of the core 1.16.1. The suite matrix is unchanged.
+papaia-manager 1.14.1, papaia-me, papaia-work (papaia-work-bff and papaia-work-web),
+papaia-studio, papaia-flow and papaia-assist keep their versions, and papaia-data stays outside
+the suite.
+
+### What operators will notice
+
+- **An erasure ends `partial` while papaia Flow, Studio, Assist or Data is installed.** `papaia-ctl
+  person erase` names the add-on it did not ask and keeps the account until a version of the add-on
+  declares its data. [docs/person-requests.md](docs/person-requests.md#output-of-a-run) says what
+  to do until then. Requests that ended `done` before may lack these add-ons; check them (#1135).
+- **`restore` ends with exit code 3 while the erasure check holds the platform closed.** The data
+  is restored then. With the profile `lifecycle` the command can take up to about 7 minutes longer.
+  Adapt a script that takes every code but 0 for a failed restore (#1138).
+- **`addon install` no longer reports a complete installation while values are open.** It names them
+  and still exits 0 (#1133).
+- **The first `addon start` can end with exit code 2 on Linux when the operator is not root.** The
+  command names the files that root has to hand over and the `sudo … pki renew` to run; `addon
+  start` works after it. Before, the containers started and restarted without end (#1172).
+- **Existing add-ons keep their Compose project and their volumes.** Two installations on one host
+  that already share an add-on do not separate by themselves (#1132).
+- **The corrections of `upgrade` take effect with the next upgrade.** Stage 0 runs the code of the
+  installed release, so an upgrade from 1.16.1 or earlier still has the faults of #1113 and #1114.
+
+### Release
+
+- `VERSION` is `1.16.2`. The own images papaia-audit, papaia-chat-relay, papaia-docker-gate,
+  papaia-egress, papaia-extract, papaia-lifecycle, papaia-memory, papaia-people, papaia-replay
+  and papaia-websearch are built again with this version from unchanged sources and pinned as
+  `<name>:1.16.2@sha256:<digest>`.
+- The signed bill of materials `compat/suite-1.16.2.yaml` lists every image of the delivery.
+- Core 1.16.2 belongs to the row of suite 1.16.0 and accepts the same manager, module and add-on
+  versions; `compat/suite-kit.yaml` keeps describing suite 1.16.0.
+- `tools/check-image-pins check --mode=release` checks that every pin resolves.
+
+### Fixed
+
+- **The chat keeps the tool calls of a streamed answer that starts without a role.** With
+  agentgateway and a LocalAI chat model, a tool was shown as run with empty arguments, and its
+  server got no request, whenever the model wrote something before the call. An override made for
+  the workaround of #1115 can go after the upgrade (#1115).
+- **Sign-in to the workplace works with a public certificate on the auth host.** When the address
+  of the identity provider is public, `certs/edge-trust.crt` also holds the root certificates this
+  host trusts, so a certificate of a public CA or of a CA the host trusts is accepted. A local
+  address and a certificate bundle of the operator change nothing. The override
+  `WORK_OIDC_CA_FILE: ""` is no longer needed (#1146).
+- **`setup` and `start` under `umask 077` leave the mounted folders readable.** `certs/`,
+  `certs/trust/` and `knowledge-map/` get read and search for everyone whatever the umask, and an
+  installation that is stuck is repaired by the next `papaia-ctl start`. The configuration
+  directory itself stays private (#1147).
+- **`addon start` stops before a container starts when services cannot read their keys**, as `start`
+  does, and names the files and the command that hands them over. Only the certificates of that
+  add-on count. `addon upgrade` and `addon rollback` still only warn (#1172).
+- **The hint about the missing embedding model names the right file**,
+  `overlay/ai/model-gateway/models.yaml` (#1148).
+- **Stage 0 of `upgrade` checks the images of the add-on version `--addon-path` moves to.**
+  `--accept-unlisted-images=NAME` accepts those of the running and of the new version, and a
+  refusal comes before anything is changed, with `--dry-run` too. `upgrade --resume` takes the
+  option for a stage that is still due (#1113).
+- **`upgrade` no longer hangs while it fetches the release tags.** The fetch asks no question, ends
+  after 60 seconds at most and names the reason before the run goes on with the tags of the checkout
+  (#1114).
+- **Restore and rollback count erasure journal entries from the start of the restore point**
+  (#1171).
+- **`addon uninstall --purge-data` deletes folders a container wrote as root** (#1129), such as the
+  `keys` folder of an add-on with `client_keys`, through a short-lived container. It ended with a
+  traceback, the volumes deleted and the add-on still registered. When the container cannot do it,
+  the command says so before anything is removed and names the `chown` that hands the folder over.
+  `addon forget`, which failed on such a folder after dropping the confirmed names of the add-on,
+  does the same; when a deletion fails, the name stays held and the command can be run again.
+- **`addon rollback --restore-data` takes `--identity=FILE|-`** (#1130), the key of a backup
+  recipient, and checks it before the add-on goes back a version. It asked for the option and
+  refused it as unknown.
+- **`addon install` checks the answers at a terminal** (#1133): one that is empty or does not fit the
+  `type` or `pattern` of its prompt is asked again with the hint. A prompt with `optional: true` may
+  stay empty, Enter takes a default as before, and Ctrl-D leaves a value open. With values still
+  open, also without a terminal, the command names them at the end instead of reporting a complete
+  installation; it still exits 0, and `addon start` refuses until they are set.
+- **The bundled proxy starts again after a switch from the security profile `kritis` back to
+  `standard`.** Its stored hosts still named the client certificate that only `kritis` mounted, so
+  nginx did not start, `papaia-ctl start` gave up, and the step that rewrites the hosts never
+  ran. `start` now mounts the certificates into the proxy once more while a stored host names
+  them, and recreates the proxy without them as soon as `npm-provision` has rewritten the hosts.
+  An installation that is stuck comes up with the next `papaia-ctl start`. A host made by hand
+  that names the certificates is not altered and keeps them mounted (#1136).
+- **Two installations on one host no longer share the containers and volumes of an add-on.**
+  `addon install` recorded the add-on's name as its Compose project in every environment, so
+  `addon start` in a second installation stopped the add-on of the first. In a named environment
+  (`setup --env=dev`) a new add-on now gets the project `papaia-dev-<name>`. An add-on that is
+  installed, or was uninstalled with its data kept, keeps its project, because its volumes carry
+  the name. When containers of the project, running or stopped, were started by another
+  installation, `addon start`, `stop`, `upgrade`, `rollback`, `uninstall` and a first `install`,
+  `restore` and `rollback` are refused before they change anything, and `start` and `stop` of the
+  stack leave the add-on out. A restore is also refused when the point holds the add-on under
+  another project than the one recorded now and a volume it would write exists. A first `install`
+  is also refused when the project has volumes already and the configuration has no settings of
+  the add-on; that includes an install after `addon uninstall` and `addon forget` while the
+  volumes exist. Two installations that share a project already do not separate by themselves: the
+  message names the entry in `deployment.yaml` to change, and the add-on then starts with empty
+  volumes. Not protected are shared volumes without a container of the other installation, a
+  `backup`, which archives the volumes of a shared project, and a distributed installation, which
+  makes none of these checks (#1132).
+- **A request for information or erasure names every add-on it did not ask.** `papaia-ctl person
+  export` and `person erase` left out an add-on whose manifest declares no stored personal data,
+  said nothing and ended `done`. Each such add-on is now listed as `not included` with the reason,
+  in the output and in `index.json`. When its manifest declares a person action or data in the
+  personal area all the same, the request ends `partial`, an erasure keeps the account, and the
+  audit log gets a row `not_asked`. This concerns papaia Flow, papaia Studio, papaia Assist and
+  papaia Data until a version of them declares its data: answer for them separately. Requests that
+  ended `done` before may lack them; check those. `addon install` warns about such a manifest
+  ([docs/person-requests.md](docs/person-requests.md#output-of-a-run),
+  [#1135](https://github.com/Fidonis/papaia/issues/1135)).
+- **`doctor` says which add-ons its audit checks cannot judge.** `doctor audit_outbox` passed with
+  "0 rows waiting" while an add-on held undelivered rows in its own database. The line now speaks of
+  the outboxes of the core and names the active add-ons it cannot see, and `doctor siem` warns
+  about a running add-on that has had an audit certificate for more than two hours and never had
+  an event stored. A backlog in an add-on that has delivered before is still not visible to the core
+  ([#1137](https://github.com/Fidonis/papaia/issues/1137)).
+- **A restore no longer leaves the platform closed for accounts the start gate erased again.** The
+  erasure check after a restore did not wait for the replay when papaia-lifecycle gave no status yet
+  or its first attempt failed. It waits now, at most 300 s, and looks again for two minutes after a
+  finding; it lifts the hold only after a check that found nothing. While the platform is held,
+  `restore` and `addon rollback --restore-data` end with a warning and exit code 3 instead of
+  success, and name `papaia-ctl person verify-erasures` as the first step. When
+  the hold cannot be set because papaia-lifecycle does not run, gives no answer or is too old, the
+  check tries again, says that the platform could not be held closed and names what to do; the
+  next clean run also removes a hold whose answer was lost
+  ([#1138](https://github.com/Fidonis/papaia/issues/1138)).
+- **The client `flow-cli` may ask for the scope `aud-flow`.** The realm sync created the public
+  client of Flow's command line without it, so a sign-in with the device flow that asked for the
+  audience `flow` got a token without `aud`. It assigns the scope while Flow is installed, as for
+  `flow-console`, and nothing else. This is the part of the core only: the command `flow` also has
+  to sign in with this client, which is up to papaia Flow (#1134).
+- **A pairing with `--roles` that takes the audience from a service account is named.** The
+  identity provider leaves a scope that maps roles out of the token of an account that holds none
+  of them, so a declared service account of the same audience gets no `aud` and the server
+  answers `401`. `papaia-ctl pairing approve` still approves and `papaia-ctl realm sync` still
+  runs, but both warn now, name the account and say how to give it the audience back: revoke the
+  pairing and sync. Tokens, scopes and roles are unchanged (#1131).
+
 ## [1.16.1] - 2026-12-30
 
 Release of suite 1.16.1: corrections of the core 1.16.0, with papaia-manager 1.14.1. The suite

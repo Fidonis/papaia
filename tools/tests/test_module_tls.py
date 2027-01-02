@@ -16,9 +16,11 @@ after a deliberate change.
 
 from __future__ import annotations
 
+import argparse
 import json
 import os
 import shutil
+import subprocess
 from pathlib import Path
 
 import pytest
@@ -26,6 +28,7 @@ import yaml
 
 from lib import (
     catalog,
+    cli,
     common,
     deployment,
     gen_override,
@@ -531,3 +534,159 @@ def test_the_override_follows_the_profile_and_the_active_services(tmp_path):
     common.atomic_write(config / ".env", "".join(f"{k}={v}\n" for k, v in env.items()))
     gen_override.generate_overrides(config, REPO)
     assert not path.exists()
+
+
+# ── the switch back from kritis (Fidonis/papaia#1136) ────────────────────────
+
+HOST_FILES = Path("infra") / "nginx" / "nginx-data" / "nginx" / "proxy_host"
+
+
+def _set_profile(config: Path, profile: str, **extra: str) -> None:
+    env = {**common.parse_env_file(config / ".env"), "PAPAIA_SECURITY_PROFILE": profile, **extra}
+    common.atomic_write(config / ".env", "".join(f"{k}={v}\n" for k, v in env.items()))
+
+
+def _stored_host(config: Path, text: str, name: str = "3.conf") -> Path:
+    """A host file as the proxy manager stores it in its data directory."""
+    path = config / HOST_FILES / name
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(f"server {{\n  listen 80;\n{text}}}\n", encoding="utf-8")
+    return path
+
+
+@pytest.fixture
+def back_to_standard(tmp_path):
+    """An installation that ran under kritis and is on standard again: the stored host of
+    Mein Bereich still names the proxy's client certificate."""
+    config, _ = _install(tmp_path, "kritis")
+    gen_override.generate_overrides(config, REPO)
+    _stored_host(config, module_tls.proxy_config("me-web"))
+    _set_profile(config, "standard")
+    return config
+
+
+def test_the_proxy_keeps_its_certificates_while_a_stored_host_names_them(back_to_standard):
+    config = back_to_standard
+    path = config / "overrides" / module_tls.OVERRIDE
+    for _ in range(2):  # also in an installation that failed to start before
+        gen_override.generate_overrides(config, REPO)
+        # The proxy alone, with its own folder; no other service, no TLS setting.
+        assert yaml.safe_load(path.read_text()) == {
+            "services": {
+                "nginx-proxy-manager": {
+                    "volumes": ["${PAPAIA_PKI_DIR}/core/nginx-proxy-manager:/run/papaia/tls:ro"]
+                }
+            }
+        }
+        path.unlink()
+    # The folder is there under standard too: `start` issues the certificate before `up`.
+    assert "core/nginx-proxy-manager" in {r.label for r in pki.collect(config, REPO)}
+
+
+def test_the_certificates_go_once_the_hosts_are_rewritten(back_to_standard, capsys):
+    config = back_to_standard
+    args = argparse.Namespace(config_dir=str(config))
+    assert cli.cmd_module_tls_release(args) == 0
+    assert capsys.readouterr().out == ""
+    path = config / "overrides" / module_tls.OVERRIDE
+    assert path.is_file()
+
+    _stored_host(config, "  proxy_pass http://me-web:8000;\n")  # as npm-provision has it written
+    assert cli.cmd_module_tls_release(args) == 0
+    assert capsys.readouterr().out == "released\n"
+    assert not path.exists()
+
+
+def test_a_host_made_by_hand_keeps_the_certificates_and_is_not_altered(tmp_path):
+    config, _ = _install(tmp_path, "standard")
+    by_hand = _stored_host(
+        config, f"  proxy_ssl_certificate {module_tls.TLS_DIR}/client.crt;\n", "9.conf"
+    )
+    before = by_hand.read_bytes()
+    gen_override.generate_overrides(config, REPO)
+    assert (config / "overrides" / module_tls.OVERRIDE).is_file()
+    assert by_hand.read_bytes() == before
+
+
+def test_standard_mounts_nothing_for_hosts_that_need_nothing(tmp_path):
+    config, _ = _install(tmp_path, "standard")
+    path = config / "overrides" / module_tls.OVERRIDE
+    _stored_host(config, "  proxy_pass http://me-web:8000;\n")
+    # A file the proxy manager set aside is not loaded.
+    _stored_host(config, module_tls.proxy_config("me-web"), "4.conf.err")
+    gen_override.generate_overrides(config, REPO)
+    assert not path.exists()
+    # Another proxy serves the hosts: the bundled one does not run.
+    _stored_host(config, module_tls.proxy_config("me-web"))
+    _set_profile(config, "standard", COMPOSE_PROFILES="keycloak,me")
+    gen_override.generate_overrides(config, REPO)
+    assert not path.exists()
+
+
+@pytest.mark.skipif(
+    not hasattr(os, "geteuid") or os.geteuid() == 0, reason="needs an account that modes stop"
+)
+@pytest.mark.parametrize("closed", ["nginx-data", "proxy_host", "3.conf"])
+def test_hosts_the_operator_may_not_read_keep_the_certificates(tmp_path, closed):
+    """The proxy gives its data directory to root; made under `umask 077` it is closed to an
+    operator without root, and no command of papaia-ctl may end there."""
+    config, _ = _install(tmp_path, "standard")
+    host = _stored_host(config, "  proxy_pass http://me-web:8000;\n")
+    path = next(p for p in (host, *host.parents) if p.name == closed)
+    mode = path.stat().st_mode
+    path.chmod(0)
+    try:
+        gen_override.generate_overrides(config, REPO)
+    finally:
+        path.chmod(mode)
+    written = yaml.safe_load((config / "overrides" / module_tls.OVERRIDE).read_text())
+    assert written == module_tls.edge_override()
+
+
+_RELEASE_HARNESS = """
+set -euo pipefail
+CONFIG_DIR="@CONFIG@" REPO_ROOT="@CONFIG@/repo" COMPOSE_FILE="@CONFIG@/core.yml"
+error() { echo "ERROR: $*" >&2; }
+warn() { echo "WARN: $*" >&2; }
+info() { :; }
+source "@LIFECYCLE@"
+_core_overrides() { CORE_OVERRIDES=(); }
+py_cli() { [ "$1" != module-tls-release ] || printf '%s' "@ANSWER@"; }
+docker() {
+    case " $* " in *" ps "*) printf '%s' "@RUNNING@" ;; *) echo "docker $*" ;; esac
+}
+_edge_release_module_tls
+"""
+
+
+@pytest.mark.skipif(shutil.which("bash") is None, reason="bash is not available")
+@pytest.mark.parametrize(
+    ("override", "answer", "running", "recreated"),
+    [
+        (True, "released", "c1", True),
+        (True, "", "c1", False),  # kritis, or a host still names the folder
+        (True, "released", "", False),  # the proxy does not run
+        (False, "released", "c1", False),  # nothing was mounted
+    ],
+    ids=["rewritten", "still-needed", "not-running", "no-override"],
+)
+def test_start_recreates_the_proxy_without_the_certificates(
+    tmp_path, override, answer, running, recreated
+):
+    if override:
+        (tmp_path / "overrides").mkdir()
+        (tmp_path / "overrides" / module_tls.OVERRIDE).write_text("services: {}\n")
+    script = (
+        _RELEASE_HARNESS.replace("@CONFIG@", tmp_path.as_posix())
+        .replace("@LIFECYCLE@", (REPO / "tools" / "lib" / "sh" / "lifecycle.sh").as_posix())
+        .replace("@ANSWER@", answer)
+        .replace("@RUNNING@", running)
+    )
+    done = subprocess.run(
+        ["bash", "-c", script], capture_output=True, text=True, timeout=30, check=False
+    )
+    assert done.returncode == 0, done.stderr
+    calls = done.stdout.splitlines()
+    assert len(calls) == (1 if recreated else 0)
+    if recreated:
+        assert calls[0].endswith(" up -d --no-deps --wait nginx-proxy-manager")

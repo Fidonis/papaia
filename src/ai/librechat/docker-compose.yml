@@ -69,6 +69,10 @@ services:
       - type: bind
         source: ./patches/prompts-init.js
         target: /app/patches/prompts-init.js
+      # Patch: a streamed answer whose first part names no role keeps its tool calls.
+      - type: bind
+        source: ./patches/stream-role.js
+        target: /app/patches/stream-role.js
       - type: bind
         source: ./patches/entrypoint.sh
         target: /app/patches/entrypoint.sh

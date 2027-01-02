@@ -240,7 +240,7 @@ Zurückspielen einer VM- oder Volume-Sicherung (siehe
 | `CORE-STARTGATE-UNREPLAYED-UNREADABLE` | Ob Aufträge ohne Nachspielen übernommen wurden, lässt sich nicht lesen. | die Datei `startgate-unreplayed.json` im Volume von `papaia-lifecycle` prüfen; Archiv aus `papaia-ctl support-bundle` an den Dienstleister |
 | `CORE-STARTGATE-CREDENTIAL-REPLAY` | Konten, deren Zugangsdaten nach dem Sicherungsstand geändert wurden, sind deaktiviert. | Zugangsdaten neu setzen, Konten aktivieren |
 | `CORE-STARTGATE-ROLE-REPLAY` | Konten, denen nach dem Sicherungsstand eine Rolle entzogen wurde, sind deaktiviert. | Rollen prüfen, Konten aktivieren |
-| `CORE-STARTGATE-ERASURE-HOLD` | Nach einer Wiederherstellung sind Daten gelöschter Personen wieder vorhanden; die Plattform bleibt geschlossen. | erneut löschen und mit `papaia-ctl person verify-erasures` prüfen, oder mit `papaia-ctl person verify-erasures --ack --reason=<Text>` bestätigen |
+| `CORE-STARTGATE-ERASURE-HOLD` | Nach einer Wiederherstellung sind Daten gelöschter Personen wieder vorhanden; die Plattform bleibt geschlossen. | zuerst `papaia-ctl person verify-erasures` erneut ausführen; was dann noch da ist, erneut löschen und wieder prüfen, oder mit `papaia-ctl person verify-erasures --ack --reason=<Text>` bestätigen |
 | `CORE-STARTGATE-OVERRIDE-REVOKED-ACTOR` | Eine Person der Übersteuerung wurde danach gesperrt oder geändert. | mit der zweiten Person prüfen und mit `papaia-ctl startgate acknowledge --reason="<Grund>" --by=<Konto-ID>` bestätigen |
 | `CORE-STARTGATE-OVERRIDE-DENIED` | Die Übersteuerung wurde nicht ausgeführt; sie braucht eine zweite Person mit `papaia-admin`. | von einer zweiten Person bestätigen lassen |
 
