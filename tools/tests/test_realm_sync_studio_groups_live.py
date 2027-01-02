@@ -132,9 +132,9 @@ def synced(realm, tmp_path_factory):  # noqa: F811
 
 
 @pytest.mark.parametrize(
-    ("client_id", "audience"), [(ME, STUDIO), (WORK, STUDIO), (WORK, BUILDER)]
+    ("client_id", "audience"), [(ME, STUDIO), (WORK, STUDIO), (WORK, BUILDER), (ME, "flow")]
 )
-def test_an_exchanged_token_for_studio_names_the_groups(synced, client_id, audience):
+def test_an_exchanged_token_for_studio_or_flow_names_the_groups(synced, client_id, audience):
     _, _, key, password = synced
     claims = _exchanged(key, client_id, USER, password, audience)
     assert sorted(claims["groups"]) == GROUPS
@@ -148,10 +148,25 @@ def test_a_token_of_flows_console_names_the_groups_in_the_same_form(synced):
     assert sorted(claims["groups"]) == GROUPS
 
 
+def test_the_console_that_asks_for_its_audience_at_sign_in_names_each_group_once(synced):
+    _, _, key, password = synced
+    from tests.test_realm_sync_policies_live import _claims
+
+    with _password_grant(CONSOLE):
+        status, body = _request(
+            key, CONSOLE,
+            {"grant_type": "password", "username": USER, "password": password,
+             "scope": "openid aud-flow"},
+        )  # fmt: skip
+    assert status == 200, body.get("error")
+    claims = _claims(body["access_token"])
+    assert claims["aud"] == "flow" and sorted(claims["groups"]) == GROUPS
+
+
 @pytest.mark.parametrize(
     ("client_id", "audience"),
     [
-        (ME, "flow"),
+        (ME, "papaia-flow-me"),
         (ME, "papaia-data"),
         (ME, OTHER_STUDIO[0]),
         (ME, OTHER_STUDIO[1]),
