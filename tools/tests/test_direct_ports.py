@@ -383,3 +383,17 @@ def test_an_inactive_addon_is_not_counted(tmp_path):
     addon["active"] = False
     config, root = _install(tmp_path, addon, **NO_PROXY)
     assert direct_ports.refusals(root, config, REPO) == []
+
+
+def test_the_loader_reads_a_merge_tag_as_compose_does_only_where_asked(tmp_path):
+    """By default a value under `!reset` is read as written (a check of what a file publishes
+    fails closed); as Compose reads it the key is gone and `!override` is its value."""
+    path = tmp_path / "compose.yml"
+    path.write_text(
+        "services:\n  web:\n    ports: !reset ['80:80']\n    networks: !reset [inner]\n"
+        "    environment: !override {B: '2'}\n  evil: !reset {}\n"
+    )
+    plain = direct_ports.compose_document(path)
+    assert plain["services"]["web"]["ports"] == ["80:80"] and "evil" in plain["services"]
+    merged = direct_ports.compose_document(path, as_compose=True)
+    assert merged["services"] == {"web": {"environment": {"B": "2"}}}

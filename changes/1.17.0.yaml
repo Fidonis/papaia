@@ -43,3 +43,46 @@ entries:
       journal, and `papaia-ctl start` applies it again after a restore. An erasure run before this
       release is in no journal: after restoring a restore point from before it, erase that person
       again.
+  - id: core.service-grants
+    kind: info
+    title: An operator can let a service account reach an audience another module serves
+    explanation: >
+      `papaia-ctl service-grant approve|revoke|list` confirms that a registered service
+      account reaches an audience whose entry lists `service` in `identity`, with effects
+      the entry declares. The service account of an installed add-on may ask for such an
+      audience in its manifest; `addon install`, `upgrade` and `rollback` show the request
+      with the names and record it when they are confirmed, where they refused every
+      foreign audience before. Nothing changes without a grant.
+  - id: core.service-grant-link-network
+    kind: info
+    title: A granted add-on service gets a network of its own with the calling module
+    explanation: >
+      With a service grant from an account of a module that calls other services over a
+      component of its own (the workflow module) to an audience an installed add-on serves,
+      the core creates an internal network for the pair at the next `papaia-ctl start`, with
+      two members: the module's component and the add-on's service, provided it serves https
+      under a name its certificate covers. Nothing is shared with the module's other
+      components. The Docker host has no address on it from Docker Engine 28.0; an older engine
+      gets the network without that option and a warning. On a distributed installation the link
+      is made only when both are on the same node. Without a grant nothing changes. An add-on's
+      `pki:` request may name only
+      services of its compose file that no core or other module service carries, and DNS names
+      of its own; another name is refused at `addon install`.
+  - id: core.addon-certificate-names
+    kind: info
+    title: An add-on asks for certificates of the platform PKI for its own names only
+    explanation: >
+      An add-on may ask for certificates only for the services of its own compose file, each one
+      plain label (no dot, wildcard or punycode), and for no name the core or an earlier add-on
+      holds. `addon install` and `addon upgrade` refuse a
+      request that breaks this before anything changes, and an add-on whose compose file cannot be
+      read is refused too. If a name comes in later, the run that issues certificates leaves out
+      that add-on alone and names it in a warning: its certificate and key are renamed in their
+      directory to `tls.key.held` and the like, and it is issued afresh once the request is in
+      order; where the compose file cannot be read, its certificates stay as they are and are not
+      renewed. The core's own certificates and those of other add-ons are never held back by it. Of two
+      add-ons with a name in common the one that has a certificate for it keeps it, whatever the
+      order of `deployment.yaml`; `addon rollback` is refused for a version whose names another
+      add-on holds.
+      Under the kritis security profile an add-on without a request, or one that asks for a name
+      of the core, still stops the run.

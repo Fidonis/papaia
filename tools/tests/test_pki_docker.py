@@ -139,6 +139,7 @@ class Stack:
             {"name": "probe-db", "uid": NGINX_UID, "server": {"dns": ["probe-db"]}},
             {"name": "probe-app", "uid": NGINX_UID, "client": True},
         ]}})  # fmt: skip
+        _write_yaml(addon / "docker-compose.yml", {"services": {"probe-db": {}, "probe-app": {}}})
         self.config = tmp_path / "config"
         self.config.mkdir()
         (self.config / ".env").write_text(

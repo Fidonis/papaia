@@ -31,6 +31,26 @@ based on merged pull requests; this file mirrors the published releases.
 
 ### Added
 
+- **A service grant gets a network of its own** (ADR 0061). While a service grant from an
+  account of a module that calls services from a component of its own to an audience of an
+  installed add-on is active, the core creates an internal network with two members for the
+  pair: the module's component and the add-on's service, if it serves `https` under a name its
+  certificate covers. The Docker host has no address on it from Docker Engine 28.0; an older
+  engine gets the network without that option and a warning. On a distributed installation the
+  link is made only when both ends are on the same node. Without an active grant nothing is
+  attached, and `start` takes a running container off a network no override names any more. An add-on's `pki:` request may now name
+  only services of its compose file that no core or other module service carries, and DNS
+  names of its own.
+- **Service grants: the operator lets a service account reach an audience another module
+  serves** (ADR 0060). `papaia-ctl service-grant approve|revoke|list` confirms (account,
+  audience, effects) for an audience whose entry lists `service` in `identity`; the realm
+  sync assigns the scope, the allow list and the catalog's `azp` of the audience name the
+  account, and for `papaia-connect` the registry's service clients list it. A grant with `w`
+  or `d` needs a second host account while `approvals.four_eyes` is on. The service account
+  of an installed add-on may now ask for such an audience in its manifest: `addon install`,
+  `upgrade` and `rollback` show the request with the names and record it when they are
+  confirmed, where they refused every foreign audience before. Without a grant nothing
+  changes (`docs/architecture.md`, "Service grants").
 - **Exact egress hosts set by the operator** (add-on contract generation 33). An add-on that
   declares a frame under `networks.egress.operator_hosts` (`*.example.org`) gets the exact hosts
   the operator lists for it in `security/egress-operator-hosts.yaml`, on port 443, for hosts
@@ -158,6 +178,12 @@ based on merged pull requests; this file mirrors the published releases.
 
 ### Fixed
 
+- **An add-on asks for certificates of the platform PKI for its own names only.** `addon install`
+  and `addon upgrade` refuse a request for a name of the core or of another installed add-on, or
+  for a service its compose file lacks. If such a name comes in later, `start` and `pki renew`
+  set that add-on's certificates aside (`tls.key.held`), warn, and issue everything else as
+  usual; the catalog add-on `qdrant-ingest`, which has a service named like a client of the
+  core, stays installable ([docs/pki.md](docs/pki.md)).
 - **`upgrade --accept-unlisted-images` also accepts the images of the add-on version `--addon-path`
   moves to** (#1113). Stage 0 checks the images of every add-on the run moves, old and new version,
   with `--dry-run` too: an image that would be refused stops the upgrade before anything is

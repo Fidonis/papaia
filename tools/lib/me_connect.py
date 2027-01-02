@@ -182,12 +182,58 @@ def template_pairs(root: dict[str, str]) -> frozenset[tuple[str, str]]:
     return frozenset({(MANAGER_CLIENT, AUDIENCE)})
 
 
+def granted_clients(config_dir: Path, repo_root: Path | None) -> list[str]:
+    """`account=service` for each service account whose grant of the registry's audience the
+    realm sync assigns (`plan.service_grants`, ADR 0060): the registry takes exactly the
+    accounts that hold the scope and are on the allow lists. A grant that is waiting, revoked
+    or no longer allowed by what the declarations say gives none. The registry takes a
+    service client for the whole service: it cannot limit the account to the effects of the
+    grant, so a read grant gives what the registry allows a client of that service.
+    The registry accepts an account only for the service of its module
+    (`ServiceAccounts.belongs_to`): an account of an installed add-on for the add-on's module
+    name (the owner of its row in the installation register), a registered account of the
+    platform for its owner without the prefix `papaia-` (`svc-rag-ingest`, owner
+    `papaia-rag`, is the service `rag`). An account with no such service is left out. Nothing
+    that cannot be planned grants anything."""
+    if repo_root is None:
+        return []
+    from . import envtree
+    from . import realm_sync as rs  # the realm sync imports the render path
+
+    try:
+        tree = envtree.load_config_dir_tree(config_dir, repo_root)
+        plan, _ = rs.installation_plan(tree, config_dir, repo_root, person_policies=False)
+        register = rs.reading_register(config_dir)
+    except (rs.RealmSyncError, OSError, ValueError):
+        return []
+    items = []
+    for account in sorted(plan.service_grants.get(AUDIENCE, {})):
+        row = register.installed.get((account, "service-account"))
+        entry = register.service_accounts.get(account)
+        if row is not None:
+            service = row.owner
+        elif entry is not None and entry.owner.startswith("papaia-"):
+            service = entry.owner.removeprefix("papaia-")
+        else:
+            continue
+        item = f"{account}={service}"
+        if _SERVICE_ITEM_RE.match(item):
+            items.append(item)
+    return items
+
+
 def override(
-    root: dict[str, str], connect_env: dict[str, str], *, rag_registered: bool | None = None
+    root: dict[str, str],
+    connect_env: dict[str, str],
+    *,
+    rag_registered: bool | None = None,
+    granted: list[str] | tuple[str, ...] = (),
 ) -> dict | None:
     """The override for the root `.env` `root` and the registry's own `.env`; None when
     the registry does not run on this host. `rag_registered` stands in for the register
-    lookup (rag_service_registered) in tests."""
+    lookup (rag_service_registered) in tests. `granted`: the `account=service` items of
+    the service grants of the registry's audience (`granted_clients`); without any the
+    override is the one it was before them."""
     host = {p.strip() for p in root.get("COMPOSE_PROFILES", "").split(",") if p.strip()}
     if CONNECT_PROFILE not in host:
         return None
@@ -221,6 +267,11 @@ def override(
         environment[PERSON_TOKEN_VARIABLE] = _merged(
             connect_env.get(PERSON_TOKEN_VARIABLE, ""), PERSON_TOKEN_VARIABLE, RAG_SERVICE
         )
+    if granted:
+        merged_value = environment.get(SERVICE_VARIABLE, connect_env.get(SERVICE_VARIABLE, ""))
+        for item in granted:
+            merged_value = _merged(merged_value, SERVICE_VARIABLE, item)
+        environment[SERVICE_VARIABLE] = merged_value
     services[REGISTRY_SERVICE] = {"environment": environment}
     return {"services": services}
 
@@ -234,13 +285,14 @@ def _render(doc: dict) -> bytes:
     return common.with_generated_marker(body).encode()
 
 
-def generate_override(config_dir: Path) -> Path | None:
-    """Write, replace or remove the override; returns its path while it exists."""
+def generate_override(config_dir: Path, repo_root: Path | None = None) -> Path | None:
+    """Write, replace or remove the override; returns its path while it exists. With
+    `repo_root` the service grants of the registry's audience are added (`granted_clients`)."""
     from . import realm_sync as rs  # the realm sync imports the render path
 
     root = common.parse_env_file(config_dir / ".env")
     connect_env = common.parse_env_file(config_dir / "infra" / "connect" / ".env")
-    doc = override(root, connect_env)
+    doc = override(root, connect_env, granted=granted_clients(config_dir, repo_root))
     path = config_dir / "overrides" / OVERRIDE
     target = _render(doc) if doc is not None else None
     try:

@@ -66,6 +66,7 @@ from . import (
     resolve,
     semver,
     service_account_keys,
+    service_grants,
     suite,
     topology,
     uninstall_journal,
@@ -1194,6 +1195,48 @@ def _names_undo(config_dir: Path, name: str, env_before):
         raise
 
 
+def _precheck_grants(config_dir: Path, names: addon_names.Review) -> None:
+    """Before the names are recorded: a request that cannot be recorded stops the command
+    with the names as they were, so the next run asks again (ADR 0060)."""
+    if not names.required:
+        return
+    try:
+        service_grants.precheck_requests(config_dir, list(names.requests))
+    except (pairing_approval.PairingError, realm_sync.RealmSyncError, OSError) as exc:
+        raise addon_names.NamesError(str(exc)) from None
+
+
+def _record_grants(
+    config_dir: Path, repo_root: Path, names: addon_names.Review, confirmation: str | None
+) -> None:
+    """Record the service grants the add-on asked for, once the operator confirmed its names
+    in this run (ADR 0060), and drop those of accounts this version no longer declares. A
+    confirmation recorded before decides nothing again, and a grant the operator revoked is
+    not recorded again by it. A grant of a write waits for a second host account while
+    approvals.four_eyes is on."""
+    o = names.offer
+    if names.records is not None:
+        before = {
+            r.name for r in names.records.register.of(o.module) if r.kind == "service-account"
+        }
+        gone = before - {a["id"] for a in o.accounts}
+        if gone:
+            try:
+                service_grants.forget(config_dir, gone, set(), keep_revoked=True)
+            except (pairing_approval.PairingError, realm_sync.RealmSyncError, OSError) as exc:
+                raise addon_names.NamesError(f"service grants cannot be removed: {exc}") from None
+    if confirmation is None or not names.required or not names.requests:
+        return
+    try:
+        lines = service_grants.record_requests(
+            config_dir, repo_root, list(names.requests), person=pairing_approval.acting_person()
+        )
+    except (pairing_approval.PairingError, realm_sync.RealmSyncError, OSError) as exc:
+        raise addon_names.NamesError(f"service grants cannot be recorded: {exc}") from None
+    for line in lines:
+        print(line)
+
+
 def _names_refused(name: str, refusals) -> bool:
     for refusal in refusals:
         print(f"ERROR: addon '{name}': {refusal}", file=sys.stderr)
@@ -1318,7 +1361,10 @@ def _addon_install(args: argparse.Namespace, held: contextlib.ExitStack) -> int:
         return 2
     # Under the kritis security profile an add-on without a `pki:` request is refused
     # here, before anything is recorded; a malformed request under every profile.
-    refusal = pki.addon_refusal(name, manifest, common.parse_env_file(config_dir / ".env"))
+    refusal = pki.addon_refusal(
+        name, manifest, common.parse_env_file(config_dir / ".env"),
+        addon_path=addon_path, config_dir=config_dir, repo_root=repo_root, newcomer=True,
+    )
     if refusal:
         print(f"ERROR: {refusal}", file=sys.stderr)
         return 2
@@ -1430,7 +1476,9 @@ def _addon_install(args: argparse.Namespace, held: contextlib.ExitStack) -> int:
             addon_names.check_again(
                 config_dir, repo_root, names, addon_path, current_path=registered_at
             )
+        _precheck_grants(config_dir, names)
         writer.record(names.offer, confirmation, "install")
+        _record_grants(config_dir, repo_root, names, confirmation)
     deployment.save(config_dir, deployed)
     held.close()  # recorded and registered
     confirmed = _confirm_files(args, addon_path, "addon-install", shown.get(name, ""))
@@ -2032,6 +2080,21 @@ def _upgrade_candidate(args: argparse.Namespace) -> tuple[dict, addon_upgrade.Ca
     return deployed, candidate
 
 
+def _pki_refuses(args: argparse.Namespace, candidate: addon_upgrade.Candidate) -> bool:
+    """The new version is judged as an install is (docs/pki.md): its request against its
+    compose file and the names the core and the other add-ons hold, and its services against
+    their requests. The add-on being upgraded gives way."""
+    config_dir = Path(args.config_dir)
+    refusal = pki.addon_refusal(
+        args.name, candidate.new_manifest, common.parse_env_file(config_dir / ".env"),
+        addon_path=candidate.new_path, config_dir=config_dir, repo_root=Path(args.repo_root),
+        newcomer=True,
+    )
+    if refusal:
+        print(f"ERROR: addon '{args.name}': {refusal}", file=sys.stderr)
+    return refusal is not None
+
+
 def cmd_addon_upgrade_plan(args: argparse.Namespace) -> int:
     return _with_names(args, _addon_upgrade_plan)
 
@@ -2066,6 +2129,8 @@ def _addon_upgrade_plan(args: argparse.Namespace, held: contextlib.ExitStack) ->
         addon_path=candidate.new_path,
         person_policies=_person_policies(Path(args.config_dir)),
     )
+    if _pki_refuses(args, candidate):
+        return 2
     plan = addon_upgrade.build_plan(candidate, Path(args.config_dir))
     plan["compat"] = _compat_json(result)
     # The image check of the new version, which bash ran before this step (a dry run
@@ -2274,6 +2339,8 @@ def _addon_upgrade_apply(args: argparse.Namespace, held: contextlib.ExitStack) -
         addon_path=candidate.new_path, person_policies=_person_policies(config_dir),
     ):
         return 2
+    if _pki_refuses(args, candidate):
+        return 2
     # Once more, as the gate: a restore point was taken in between.
     _, refusal = _data_refusal(
         name, candidate.current_path, candidate.new_path, config_dir, repo_root, "addon upgrade"
@@ -2323,7 +2390,9 @@ def _addon_upgrade_apply(args: argparse.Namespace, held: contextlib.ExitStack) -
                 config_dir, repo_root, names, candidate.new_path,
                 current_path=candidate.current_path,
             )  # fmt: skip
+        _precheck_grants(config_dir, names)
         writer.record(names.offer, confirmation, "upgrade")
+        _record_grants(config_dir, repo_root, names, confirmation)
     deployment.save(config_dir, deployed)
     held.close()
     # The switch itself, before anything that may still fail after it: the configuration
@@ -2426,6 +2495,28 @@ def _rollback_target(args: argparse.Namespace) -> tuple[dict, dict, Path, dict] 
         args.name, manifest, deployed, repo_root, force=args.force, dependents=True,
         addon_path=target, person_policies=_person_policies(Path(args.config_dir)),
     ):
+        return None
+    # The version it goes back to asks for names as an install does (docs/pki.md): an add-on
+    # that came later may hold one of them by now. A rollback the operator asks for is
+    # refused, naming the holder. The way back of a failed upgrade is not: it must not leave
+    # the add-on half upgraded, so it goes back, says so, and the next start holds back the
+    # certificates of the names the other add-on keeps.
+    config_dir = Path(args.config_dir)
+    refusal = pki.addon_refusal(
+        args.name, manifest, common.parse_env_file(config_dir / ".env"),
+        addon_path=target, config_dir=config_dir, repo_root=repo_root, newcomer=True,
+    )
+    if refusal and getattr(args, "automatic", False):
+        print(
+            f"WARNING: addon '{args.name}' goes back to a version whose certificate request "
+            f"the next start holds back: {refusal}",
+            file=sys.stderr,
+        )
+    elif refusal:
+        print(
+            f"ERROR: addon '{args.name}' cannot go back to the version before: {refusal}",
+            file=sys.stderr,
+        )
         return None
     # An upgrade that failed goes back to the version its containers still run, whatever the
     # operator hosts file lists (_addon_rollback_apply then leaves the render out).
@@ -2569,7 +2660,9 @@ def _addon_rollback_apply(args: argparse.Namespace, held: contextlib.ExitStack) 
                     config_dir, repo_root, names, target, current_path=registered_at,
                     way_back=True,
                 )  # fmt: skip
+            _precheck_grants(config_dir, names)
             writer.record(names.offer, confirmation, "rollback")
+            _record_grants(config_dir, repo_root, names, confirmation)
     else:
         _record_way_back(config_dir, repo_root, args.name, target, manifest, kept)
     deployment.save(config_dir, deployed)
@@ -2977,6 +3070,17 @@ def cmd_addon_uninstall(args: argparse.Namespace) -> int:
         print(f"ERROR: addon '{name}': its opt-in for the chat cannot be removed: {exc}. "
               "Nothing was uninstalled.", file=sys.stderr)
         return 2
+    # Likewise the service grants of its accounts and to its audiences (lib/service_grants.py).
+    try:
+        held_accounts = {
+            row.name for row in realm_sync.reading_register(config_dir).installed_of(name)
+            if row.kind == "service-account"
+        }
+        service_grants.forget(config_dir, held_accounts, audiences, {name})
+    except (pairing_approval.PairingError, realm_sync.RealmSyncError, OSError) as exc:
+        print(f"ERROR: addon '{name}': its service grants cannot be removed: {exc}. "
+              "Nothing was uninstalled.", file=sys.stderr)
+        return 2
     # Likewise the confirmation that it may list persons (lib/people_members.py).
     try:
         people_members.forget(config_dir, name)
@@ -3049,6 +3153,14 @@ def cmd_addon_uninstall(args: argparse.Namespace) -> int:
         config_dir / "overrides" / "addons" / f"docker-compose.{name}-join.override.yml"
     )
     join_override_file.unlink(missing_ok=True)
+    # Also the overrides of its links: its own offer and link overrides, and those a module
+    # has for a link to it. Exactly the files it owns or that were written for it.
+    for module_file in gen_override.remove_link_overrides(config_dir, name, deployed):
+        print(
+            f"NOTE: {module_file.name} is removed; the module's component stays on the network"
+            " of its link to the add-on until the next 'papaia-ctl start'",
+            file=sys.stderr,
+        )
     egress.override_path(config_dir, name).unlink(missing_ok=True)
 
     if not purge:
@@ -3303,6 +3415,10 @@ def cmd_addon_late_joins(args: argparse.Namespace) -> int:
     project = deployment.addon_project_of(config_dir, Path(args.repo_root), args.name)
     if project is None:
         return 0
+    for left in gen_override.late_leaves(
+        config_dir, args.name, project, repo_root=Path(args.repo_root)
+    ):
+        print(f"{left['container']} left {left['network']}", file=sys.stderr)
     joins = gen_override.late_joins(config_dir, args.name, project)
     for service in sorted({join["service"] for join in joins}):
         print(service)

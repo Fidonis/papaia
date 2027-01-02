@@ -665,8 +665,17 @@ def legacy_generated(
                 owner = middle[: -len(tag) - 1]
                 if names is None or owner in names:
                     return True
-        if "-offer-" in middle:
-            return names is None or middle.split("-offer-", 1)[0] in names
+        # The offer overrides (joins of addon_api 17, a module's side of a service link) and
+        # the link overrides of an add-on's service grant (ADR 0061).
+        # `<add-on><tag><target>` with an add-on the installation knows, and not the name of a
+        # registered add-on itself: an add-on called `foo-link-bar` is not a link of `foo`.
+        for tag in ("-offer-", "-link-", "-linked-"):
+            if tag not in middle:
+                continue
+            if names is None:
+                return True
+            if middle not in names and any(middle.startswith(owner + tag) for owner in names):
+                return True
         return False
     if name in _fixed_core_names() or middle.startswith("chat-relay-"):
         return True

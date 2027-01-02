@@ -15,6 +15,7 @@ from __future__ import annotations
 import re
 import sys
 from collections.abc import Callable, Collection
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
@@ -25,6 +26,7 @@ from . import (
     common,
     compat,
     deployment,
+    direct_ports,
     egress,
     erasure_journal,
     federation,
@@ -394,7 +396,7 @@ def _receiver_networks(
     """The internal networks with a name that `service` of the add-on joins, resolved,
     without the app network and the egress network."""
     try:
-        doc = yaml.safe_load((addon_path / "docker-compose.yml").read_text("utf-8")) or {}
+        doc = _compose_document(addon_path / "docker-compose.yml")
     except (OSError, yaml.YAMLError):
         return []
     body = (doc.get("services") or {}).get(service)
@@ -463,7 +465,7 @@ def _front_services(name: str, addon_path: Path) -> list[str]:
     compose = addon_path / "docker-compose.yml"
     if not compose.is_file():
         return []
-    doc = yaml.safe_load(compose.read_text(encoding="utf-8")) or {}
+    doc = _compose_document(compose)
     present = set((doc.get("services") or {}).keys())
     return [s for s in paperless_gate.FRONT_SERVICES.get(name, ()) if s in present]
 
@@ -531,7 +533,7 @@ def generate_overrides(config_dir: Path, repo_root: Path | None = None) -> list[
         config_dir, repo_root if repo_root is not None else Path.cwd()
     )
     # me-web as a person client of the connection registry while both profiles are on.
-    registry = me_connect.generate_override(config_dir)
+    registry = me_connect.generate_override(config_dir, repo_root)
     if registry is not None:
         written.append(registry)
     # The internal network of the profile rag, its peers and the ingester's way out
@@ -636,6 +638,545 @@ PAIRED_SERVER_NETWORKS: dict[tuple[str, str], str] = {
 }
 
 
+# The component of a module that calls the services of other add-ons itself, with a token of
+# the run: the only service of the module that joins a link network (ADR 0061). Like the
+# table above it names a module of the platform; a manifest key for it would need a contract
+# generation.
+LINK_COMPONENTS: dict[str, str] = {"papaia-flow": "provider-link"}
+_LINK_TAG = "-link-"
+# The label the core puts on the network it creates for a link: the feature and the pair.
+LINK_LABEL = "de.fidonis.papaia.link"
+_LINK_NAME_RE = re.compile(r"\A[a-z][a-z0-9]*(-[a-z0-9]+)*\Z")
+
+
+def link_network_name(x: str, y: str) -> str:
+    """The Docker name of the network of the link from module `x` to add-on `y`: one network
+    for the pair, so its two members are all it has. Both names and a digest of them, cut to a
+    length every Docker version takes; the digest keeps two pairs apart whatever the cut."""
+    import hashlib
+
+    digest = hashlib.sha256(f"{x}\0{y}".encode()).hexdigest()[:8]
+    return f"${{PAPAIA_PROJECT:-papaia}}-link-{x[:16]}-{y[:16]}-{digest}"
+
+
+def link_override_path(config_dir: Path, y: str, x: str) -> Path:
+    """The override of add-on `y` that creates the network of its link from module `x` and
+    puts its service on it."""
+    return (
+        config_dir / deployment.ADDON_OVERRIDES
+        / f"docker-compose.{y}{_LINK_TAG}{x}.override.yml"
+    )
+
+
+# The module's side of a link is a file of its own, apart from its `networks.join_addons`
+# offers: while the link network is missing (the add-on is stopped) only this file is left
+# out at a start, never a docking the module has onto the same add-on.
+_LINKED_TAG = "-linked-"
+
+
+def linked_override_path(config_dir: Path, x: str, y: str) -> Path:
+    """The override of module `x` that puts its component on the network of its link to
+    add-on `y`."""
+    return (
+        config_dir / deployment.ADDON_OVERRIDES
+        / f"docker-compose.{x}{_LINKED_TAG}{y}.override.yml"
+    )
+
+
+def linked_target(path: Path, x: str) -> str | None:
+    """The add-on a link override of module `x` leads to, None for any other file."""
+    prefix = f"docker-compose.{x}{_LINKED_TAG}"
+    suffix = ".override.yml"
+    if path.name.startswith(prefix) and path.name.endswith(suffix):
+        return path.name[len(prefix):-len(suffix)] or None
+    return None
+
+
+# The pair a link file was written for, `<module>:<add-on>`, a Compose `x-` extension field
+# that docker compose ignores. A file name cannot say it without doubt (an add-on may be called
+# `foo-linked-bar`), so a link file is deleted only when it records the very pair.
+LINK_PAIR_KEY = "x-papaia-link"
+
+
+def _is_generated_file(path: Path) -> bool:
+    """Whether the core wrote `path` (it starts with the marker); an operator's file of a
+    similar name is never ours to delete."""
+    try:
+        return common.is_generated_override(path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError):
+        return False
+
+
+def _is_link_file(path: Path, module: str, addon: str) -> bool:
+    """Whether `path` is a file the core generated for the link from `module` to `addon`: it
+    starts with the marker and records that pair."""
+    if not _is_generated_file(path):
+        return False
+    try:
+        return _compose_document(path).get(LINK_PAIR_KEY) == f"{module}:{addon}"
+    except (OSError, UnicodeDecodeError, yaml.YAMLError):
+        return False
+
+
+def link_target(path: Path, y: str) -> str | None:
+    """The module a link override of add-on `y` leads to, None for any other file."""
+    prefix = f"docker-compose.{y}{_LINK_TAG}"
+    suffix = ".override.yml"
+    if path.name.startswith(prefix) and path.name.endswith(suffix):
+        return path.name[len(prefix):-len(suffix)] or None
+    return None
+
+
+def _service_network_map(addon_path: Path, service: str) -> dict[str, Any]:
+    """The networks `service` joins in the add-on's compose file, each with its settings
+    (addresses, aliases), or {"default": {}} when it names none. An override that lists
+    networks has to repeat them all."""
+    compose = addon_path / "docker-compose.yml"
+    try:
+        doc = _compose_document(compose)
+    except (OSError, UnicodeDecodeError, yaml.YAMLError):
+        return {"default": {}}
+    networks = ((doc.get("services") or {}).get(service) or {}).get("networks")
+    if isinstance(networks, dict) and networks:
+        return {str(k): (dict(v) if isinstance(v, dict) else {}) for k, v in networks.items()}
+    if isinstance(networks, list) and networks:
+        return {n: {} for n in networks if isinstance(n, str)} or {"default": {}}
+    return {"default": {}}
+
+
+@dataclass(frozen=True)
+class ServiceLink:
+    """A link from module `target` to a service of add-on `addon` (ADR 0061): the network
+    created for the pair, the service of the add-on and the component of the module."""
+
+    addon: str
+    target: str
+    service: str
+    component: str
+    network: str  # the Docker name, `${PAPAIA_PROJECT:-papaia}` resolved
+
+
+def _taken_names(
+    config_dir: Path, repo_root: Path, module_compose: dict[str, dict], component: str
+) -> set[str]:
+    """The names the service of an add-on must not carry when it joins a link: every service
+    of the module's project, the names and aliases of the component, and the core's TLS fronts
+    and services with a certificate of the platform PKI. The component calls one service
+    name, so a name that also belongs to another server would send the token to either."""
+    from . import pki
+
+    names = set(module_compose)
+    body = module_compose.get(component) or {}
+    if isinstance(body.get("container_name"), str):
+        names.add(body["container_name"])
+    networks = body.get("networks")
+    for value in networks.values() if isinstance(networks, dict) else ():
+        for alias in (value or {}).get("aliases") or [] if isinstance(value, dict) else ():
+            if isinstance(alias, str):
+                names.add(alias)
+    names |= {service for _, service in PAIRED_CORE_SERVERS.values()}
+    names |= {service for (_, service) in PAIRED_SERVER_NETWORKS}
+    profiles = common.cluster_profiles(common.parse_env_file(config_dir / ".env"))
+    try:
+        for request in pki.core_requests(repo_root, profiles):
+            names.add(request.name)
+            names.update(request.dns)
+    except pki.PkiError:
+        pass
+    return names
+
+
+def service_links(config_dir: Path, repo_root: Path) -> list[ServiceLink]:
+    """The links of the installation: for every service grant the realm sync plans as active
+    (`plan.service_grants`, the one source of truth) from a service account of a module with a
+    link component (LINK_COMPONENTS) to an audience an installed, active add-on serves over
+    https, the add-on's service and the module's component, joined by a network of their own.
+    Without a grant file, with a grant that is waiting, revoked or inactive, or once either
+    side is stopped or uninstalled there is none, and the next generation writes nothing for
+    it.
+
+    Only the service named in the add-on's `exposes` address joins, and only when that address
+    is https under a name the add-on's server certificate covers, its compose file has the
+    service, the service is reached under no other container name and no other server of the
+    installation answers to its name (_taken_names). What does not meet that is named in a
+    warning and left out. Anything the plan or the lookups raise is a warning and no link; it
+    never stops the render."""
+    from . import addon_azp, envtree, module_tls, pki
+    from . import realm_sync as rs
+
+    if not rs.service_grants_path(config_dir).exists():
+        return []
+    try:
+        return _service_links(config_dir, repo_root, addon_azp, envtree, module_tls, pki, rs)
+    except (rs.RealmSyncError, pki.PkiError, OSError, ValueError, KeyError, TypeError,
+            AttributeError, yaml.YAMLError) as exc:
+        print(f"WARNING: the service links cannot be worked out ({type(exc).__name__}: {exc});"
+              " no add-on joins a link network", file=sys.stderr)
+        return []
+
+
+def _service_links(config_dir, repo_root, addon_azp, envtree, module_tls, pki, rs):
+    tree = envtree.load_config_dir_tree(config_dir, repo_root)
+    plan, _ = rs.installation_plan(tree, config_dir, repo_root, person_policies=False)
+    register = rs.reading_register(config_dir)
+    if not plan.service_grants:
+        return []
+    deployed = deployment.load(config_dir) or {}
+    active: dict[str, tuple[dict, Path]] = {}
+    for addon in deployment.active_addons(deployed):
+        if not addon.get("name") or not addon.get("path"):
+            continue
+        path = deployment.resolve_addon_path(addon, repo_root)
+        manifest, _ = deployment.load_addon_manifest(path)
+        if manifest is not None:
+            active[str(addon["name"])] = (manifest, path)
+    serving = addon_azp.audiences(config_dir, repo_root)
+    nodes = _link_nodes(deployed)
+    found: list[ServiceLink] = []
+    for audience, accounts in sorted(plan.service_grants.items()):
+        addon = serving.get(audience)
+        if addon not in active:
+            continue  # a core profile's audience, or one whose add-on is not active
+        manifest, path = active[addon]
+        targets: set[str] = set()
+        for account in sorted(accounts):
+            row = register.installed.get((account, "service-account"))
+            entry = register.service_accounts.get(account)
+            module = row.owner if row is not None else getattr(entry, "owner", None)
+            if module in LINK_COMPONENTS and module != addon and module in active:
+                targets.add(module)
+        if not targets:
+            continue
+        declared = next(
+            (e.get("address") for e in manifest.get("exposes") or []
+             if isinstance(e, dict) and e.get("audience") == audience
+             and isinstance(e.get("address"), dict)),
+            None,
+        )
+        service = declared.get("service") if declared else None
+        why = None
+        if not isinstance(service, str) or not service:
+            why = "its exposes entry names no service"
+        elif not _LINK_NAME_RE.match(addon) or declared.get("scheme") != "https":
+            why = "its address is not https; a token would cross the network in plain text"
+        else:
+            compose = _compose_services(path)
+            body = compose.get(service)
+            if body is None:
+                why = f"its compose file has no service {service!r}"
+            elif isinstance(body.get("container_name"), str) and body["container_name"] != service:
+                why = f"its service {service!r} is reached under another name"
+            else:
+                try:
+                    dns = module_tls.server_names(
+                        manifest.get("pki"), addon, f"{addon}: pki", addon=True,
+                        context=pki.request_context(
+                            addon, path, config_dir, repo_root, by_precedence=True
+                        ),
+                    ).get(service, ())
+                except (module_tls.ModuleTlsError, pki.PkiError) as exc:
+                    why = str(exc)
+                else:
+                    if service not in dns:
+                        why = (f"its server certificate does not cover the name {service!r}"
+                               " (`pki:` server.dns)")
+        for module in sorted(targets):
+            component = LINK_COMPONENTS[module]
+            module_compose = _compose_services(active[module][1])
+            reason = why
+            if reason is None and nodes is None:
+                reason = "the topology cannot be read, so the nodes of the two are not known"
+            elif reason is None and nodes.get(addon) != nodes.get(module):
+                reason = (
+                    f"it runs on node '{nodes.get(addon)}' and '{module}' on node"
+                    f" '{nodes.get(module)}'; a network does not span two nodes"
+                )
+            if reason is None and component not in module_compose:
+                reason = f"'{module}' has no service {component!r}"
+            if reason is None and service in _taken_names(
+                config_dir, repo_root, module_compose, component
+            ):
+                reason = (f"its service name {service!r} is the name of another server of "
+                          f"'{module}' or of the core")
+            if reason is not None:
+                print(
+                    f"WARNING: add-on '{addon}' does not link to '{module}' for the service"
+                    f" grant to {audience}: {reason}",
+                    file=sys.stderr,
+                )
+                continue
+            found.append(ServiceLink(
+                addon, module, str(service), component,
+                resolve_app_network(link_network_name(module, addon), config_dir),
+            ))
+    return found
+
+
+def _link_nodes(deployed: dict) -> dict[str, str] | None:
+    """The node of every active add-on, for the check that the two ends of a link share a
+    Docker daemon: a link network exists on one node only (ADR 0061). All on one name on a
+    single host; None when the topology cannot be read."""
+    from . import topology  # it imports this module through the render path
+
+    try:
+        topo = topology.load(deployed)
+    except topology.TopologyError:
+        return None
+    return {
+        str(addon["name"]): (topology.addon_node(topo, addon) if topo.distributed else "")
+        for addon in deployment.active_addons(deployed) if addon.get("name")
+    }
+
+
+def _compose_document(path: Path) -> dict:
+    """A Compose file or override as Compose reads it (direct_ports.compose_document with
+    `as_compose`): `!override` is its value and a key under `!reset` is not there. An operator's
+    file may carry them."""
+    doc = direct_ports.compose_document(path, as_compose=True)
+    return doc if isinstance(doc, dict) else {}
+
+
+def _compose_services(addon_path: Path) -> dict[str, dict]:
+    try:
+        doc = _compose_document(addon_path / "docker-compose.yml")
+    except (OSError, UnicodeDecodeError, yaml.YAMLError):
+        return {}
+    services = doc.get("services") if isinstance(doc, dict) else None
+    return {k: (v or {}) for k, v in services.items()} if isinstance(services, dict) else {}
+
+
+def _link_prefix(config_dir: Path) -> str:
+    return resolve_app_network("${PAPAIA_PROJECT:-papaia}-link-", config_dir)
+
+
+def remove_link_overrides(config_dir: Path, name: str, deployed: dict) -> list[Path]:
+    """Remove every file of the links of add-on `name`: its own offer and link overrides, and
+    the overrides other add-ons (the modules) have for a link to it. Exactly the files
+    `name` owns or that were written for it and that the core generated: another add-on's
+    files and an operator's own stay. Returns the files of other add-ons that were removed."""
+    foreign: list[Path] = []
+    for path in deployment.addon_override_files(config_dir, name, deployed):
+        own = link_target(path, name)
+        module = linked_target(path, name)
+        if offer_target(path, name) is not None:
+            if _is_generated_file(path):
+                path.unlink(missing_ok=True)
+        elif own is not None and _is_link_file(path, own, name):
+            path.unlink(missing_ok=True)
+        elif module is not None and _is_link_file(path, name, module):
+            path.unlink(missing_ok=True)
+    for other in (a.get("name") for a in deployed.get("addons") or []):
+        if not isinstance(other, str) or other == name:
+            continue
+        path = linked_override_path(config_dir, other, name)
+        if path.is_file() and _is_link_file(path, other, name):
+            path.unlink(missing_ok=True)
+            foreign.append(path)
+    return foreign
+
+
+def late_leaves(
+    config_dir: Path,
+    name: str,
+    project: str,
+    run: Callable[[list[str], float], Any] | None = None,
+    timeout: float = 15,
+    repo_root: Path | None = None,
+) -> list[dict[str, str]]:
+    """The link networks a running container of add-on `name` (Compose project `project`) is
+    still on although no override of the add-on names them any more: a grant was revoked or
+    a link dropped, and the container keeps the network until it is recreated. Each is
+    disconnected; {container, network} for each, empty when Docker cannot be asked."""
+    from . import status  # status reads deployment state; imported where it is needed
+
+    run = run or status.run_command
+    prefix = _link_prefix(config_dir)
+    pattern = re.compile(re.escape(prefix) + r"[a-z0-9-]+-[0-9a-f]{8}")
+    wanted: set[str] = set()
+    for path in deployment.addon_override_files(config_dir, name):
+        try:
+            doc = _compose_document(path)
+        except (OSError, UnicodeDecodeError, yaml.YAMLError):
+            return []  # what the file names is unknown: no network is taken away on a guess
+        wanted |= {str(n) for n in (doc.get("networks") or {})}
+    declared = _declared_networks(config_dir, repo_root or config_dir, name, project)
+    listed = run(
+        [
+            "docker", "ps", "--no-trunc",
+            "--filter", f"label=com.docker.compose.project={project}",
+            "--filter", "label=com.docker.compose.oneoff=False",
+            "--format", "{{.Names}}\t{{.Networks}}",
+        ],
+        timeout,
+    )
+    if listed.returncode != 0:
+        return []
+    left = []
+    for line in listed.stdout.splitlines():
+        container, _, networks = line.strip().partition("\t")
+        for network in networks.split(","):
+            if not network.startswith(prefix) or network in wanted or network in declared:
+                continue
+            if not _is_generated_link(network, pattern, run, timeout):
+                continue
+            done = run(["docker", "network", "disconnect", network, container], timeout)
+            if done.returncode == 0:
+                left.append({"container": container, "network": network})
+    return left
+
+
+def _is_generated_link(network: str, pattern: re.Pattern, run: Any, timeout: float) -> bool:
+    """Whether `network` is one the core created for a link: it carries the link label. Where
+    the label cannot be read, only a name of exactly the generated form counts. An add-on
+    called `link` has networks such as `papaia-link-net`; those are never taken for one."""
+    import json
+
+    found = run(["docker", "network", "inspect", network, "--format", "{{json .Labels}}"],
+                timeout)
+    if found.returncode == 0:
+        try:
+            labels = json.loads(found.stdout.strip() or "null")
+        except ValueError:
+            return bool(pattern.fullmatch(network))
+        return isinstance(labels, dict) and LINK_LABEL in labels
+    return bool(pattern.fullmatch(network))
+
+
+def _declared_networks(config_dir: Path, repo_root: Path, name: str, project: str) -> set[str]:
+    """The Docker names of the networks the add-on's own compose file declares: they are the
+    add-on's, whatever they are called."""
+    try:
+        addon = next(
+            a for a in (deployment.load(config_dir) or {}).get("addons") or []
+            if a.get("name") == name
+        )
+        path = deployment.resolve_addon_path(addon, repo_root)
+    except (StopIteration, OSError, ValueError, TypeError):
+        return set()
+    try:
+        doc = _compose_document(path / "docker-compose.yml")
+    except (OSError, UnicodeDecodeError, yaml.YAMLError):
+        return set()
+    found: set[str] = set()
+    for key, body in (doc.get("networks") or {}).items():
+        body = body if isinstance(body, dict) else {}
+        named = body.get("name")
+        found.add(resolve_app_network(named, config_dir) if isinstance(named, str)
+                  else f"{project}_{key}")
+    return found
+
+
+# The driver option that keeps the Docker host off an internal network: `internal: true`
+# alone leaves the host an address on it. Docker Engine accepts the mode `isolated` of
+# `gateway_mode_ipv4`, on an internal network, from 28.0 (its release notes); 27.x knows the
+# option only with `nat` and `routed` and refuses to create the network with this value.
+GATEWAY_ISOLATED = {"com.docker.network.bridge.gateway_mode_ipv4": "isolated"}
+_ISOLATED_SINCE = (28, 0)
+
+
+def _engine_version() -> tuple[int, ...] | None:
+    """The Docker Engine's version, None when it cannot be asked."""
+    from . import status  # status reads deployment state; imported where it is needed
+
+    try:
+        done = status.run_command(["docker", "version", "--format", "{{.Server.Version}}"], 15)
+    except OSError:
+        return None
+    if done.returncode != 0:
+        return None
+    match = re.match(r"(\d+)\.(\d+)", (done.stdout or "").strip())
+    return (int(match.group(1)), int(match.group(2))) if match else None
+
+
+def _link_network_body(link: ServiceLink, target: str, name: str) -> dict:
+    """The network of a link, as its add-on's override creates it: a bridge network without a
+    bridge name of its own, internal, without the host's gateway address, labelled with the
+    feature and the pair (`<module>:<add-on>`). An engine older than 28.0, which does not know
+    the mode, and one that cannot be asked get the network without the driver option: it is
+    created all the same and the add-on starts, and a warning says the host keeps an address on
+    it."""
+    body: dict = {
+        "name": link.network, "driver": "bridge", "internal": True,
+        "labels": {LINK_LABEL: f"{target}:{name}"},
+    }
+    version = _engine_version()
+    if version is not None and version >= _ISOLATED_SINCE:
+        body["driver_opts"] = dict(GATEWAY_ISOLATED)
+    else:
+        shown = ".".join(map(str, version)) if version else "(unknown)"
+        print(
+            f"WARNING: the link network of '{name}' keeps an address of the Docker host: the"
+            f" engine {shown} is not known to accept the driver option gateway_mode_ipv4"
+            " isolated (Docker 28.0 or newer does)",
+            file=sys.stderr,
+        )
+    return body
+
+
+def _write_link_overrides(
+    name: str, path: Path, links: Collection[ServiceLink], config_dir: Path, deployed: dict
+) -> None:
+    """The overrides of add-on `name` that create the network of each of its links and put its
+    service on it (`docker-compose.<name>-link-<module>.override.yml`); every other such file
+    of `name` is removed. The module's side is written by `_write_offer_overrides`."""
+    wanted = {link.target: link for link in links if link.addon == name}
+    for existing in deployment.addon_override_files(config_dir, name, deployed):
+        target = link_target(existing, name)
+        if target is not None and target not in wanted and _is_link_file(existing, target, name):
+            existing.unlink(missing_ok=True)
+    for target, link in wanted.items():
+        networks = _service_network_map(path, link.service)
+        networks[link.network] = {}
+        body = {
+            LINK_PAIR_KEY: f"{target}:{name}",
+            "services": {link.service: {"networks": networks}},
+            "networks": {link.network: _link_network_body(link, target, name)},
+        }
+        out = link_override_path(config_dir, name, target)
+        if not out.is_file():
+            print(
+                f"NOTE: add-on '{name}': {link.service} joins a network of its own with"
+                f" {link.component} of '{target}' ({link.network}) because of a service grant;"
+                f" it joins at its next start ('papaia-ctl addon start {name}')",
+                file=sys.stderr,
+            )
+        common.atomic_write(out, common.generated_override_text(body))
+
+
+def _write_linked_overrides(
+    name: str, path: Path, links: Collection[ServiceLink], config_dir: Path, deployed: dict
+) -> None:
+    """The overrides of module `name` that put its component on the network of each of its
+    links (`docker-compose.<name>-linked-<add-on>.override.yml`); every other such file the
+    core wrote for `name` is removed. The file is optional, as a docking onto a module that
+    may be absent: while the network does not exist a start leaves out this file alone, and
+    no `networks.join_addons` offer of the module is in it."""
+    wanted = {link.addon: link for link in links}
+    for existing in deployment.addon_override_files(config_dir, name, deployed):
+        target = linked_target(existing, name)
+        if target is not None and target not in wanted and _is_link_file(existing, name, target):
+            existing.unlink(missing_ok=True)
+    for target, link in wanted.items():
+        networks = _service_network_map(path, link.component)
+        networks[link.network] = {}
+        body = {
+            DOCKING_KEY: DOCKING_OPTIONAL,
+            LINK_PAIR_KEY: f"{name}:{target}",
+            "services": {link.component: {"networks": networks}},
+            "networks": {link.network: {"external": True}},
+        }
+        out = linked_override_path(config_dir, name, target)
+        if not out.is_file():
+            print(
+                f"NOTE: '{name}': {link.component} joins the network of its link to"
+                f" '{target}' ({link.network}), which has {link.service} of '{target}' as its"
+                f" other member, because of a service grant. It joins at its next start"
+                f" ('papaia-ctl start')",
+                file=sys.stderr,
+            )
+        common.atomic_write(out, common.generated_override_text(body))
+
+
 def paired_server_networks(
     name: str, config_dir: Path, addon_path: Path | None
 ) -> dict[str, str]:
@@ -649,7 +1190,7 @@ def paired_server_networks(
     if not wanted or addon_path is None:
         return {}
     try:
-        doc = yaml.safe_load((addon_path / "docker-compose.yml").read_text("utf-8")) or {}
+        doc = _compose_document(addon_path / "docker-compose.yml")
     except (OSError, UnicodeDecodeError, yaml.YAMLError):
         return {}
     declared = doc.get("networks") if isinstance(doc, dict) else None
@@ -828,7 +1369,7 @@ def external_networks(override_path: Path) -> list[str]:
     networks don't exist yet (the addon isn't running)."""
     if not override_path.is_file():
         return []
-    doc = yaml.safe_load(override_path.read_text(encoding="utf-8")) or {}
+    doc = _compose_document(override_path)
     return [
         name
         for name, cfg in (doc.get("networks") or {}).items()
@@ -843,7 +1384,7 @@ def attached_services(override_path: Path) -> list[str]:
     without a `start` of the core."""
     if not override_path.is_file():
         return []
-    doc = yaml.safe_load(override_path.read_text(encoding="utf-8")) or {}
+    doc = _compose_document(override_path)
     services = doc.get("services") if isinstance(doc, dict) else None
     if not isinstance(services, dict):
         return []
@@ -853,7 +1394,7 @@ def attached_services(override_path: Path) -> list[str]:
 def is_optional_docking(override_path: Path) -> bool:
     """Whether an offer override carries only optional entries (addon_api 22)."""
     try:
-        doc = yaml.safe_load(override_path.read_text(encoding="utf-8"))
+        doc = _compose_document(override_path)
     except (OSError, yaml.YAMLError):
         return False
     return isinstance(doc, dict) and doc.get(DOCKING_KEY) == DOCKING_OPTIONAL
@@ -866,7 +1407,7 @@ def _service_networks(addon_path: Path, service: str) -> list[str]:
     compose = addon_path / "docker-compose.yml"
     if not compose.is_file():
         return ["default"]
-    doc = yaml.safe_load(compose.read_text(encoding="utf-8")) or {}
+    doc = _compose_document(compose)
     networks = ((doc.get("services") or {}).get(service) or {}).get("networks")
     if isinstance(networks, dict):
         return list(networks) or ["default"]
@@ -914,6 +1455,7 @@ def generate_addon_join_overrides(
         if manifest is not None:
             manifests[addon["name"]] = (manifest, path)
     active = {addon.get("name") for addon in entries if addon.get("active")}
+    links = service_links(config_dir, repo_root)
 
     for addon in entries:
         name = addon.get("name")
@@ -959,6 +1501,10 @@ def generate_addon_join_overrides(
                 out_path, common.generated_override_text(override)
             )
         _write_offer_overrides(name, path, joins, manifests, active, config_dir, deployed)
+        _write_linked_overrides(
+            name, path, [link for link in links if link.target == name], config_dir, deployed
+        )
+        _write_link_overrides(name, path, links, config_dir, deployed)
     # The direct route of `mcp-mssql` to the SQL source (lib/sql_uplink.py), also an
     # override of the add-on's own project.
     sql_uplink.generate_override(config_dir, repo_root)
@@ -994,7 +1540,7 @@ LOGGING = {"driver": "json-file", "options": {"max-size": "10m", "max-file": "5"
 
 def _addon_services(addon_path: Path) -> list[str]:
     try:
-        document = yaml.safe_load((addon_path / "docker-compose.yml").read_text("utf-8"))
+        document = _compose_document(addon_path / "docker-compose.yml")
     except (OSError, yaml.YAMLError):
         return []
     services = (document or {}).get("services") if isinstance(document, dict) else None
@@ -1126,7 +1672,7 @@ def _write_offer_overrides(
         body["networks"][network] = {"external": True}
     for existing in deployment.addon_override_files(config_dir, name, deployed):
         target = offer_target(existing, name)
-        if target is not None and target not in bodies:
+        if target is not None and target not in bodies and _is_generated_file(existing):
             existing.unlink(missing_ok=True)
     for target, body in bodies.items():
         out = offer_override_path(config_dir, name, target)
@@ -1161,7 +1707,7 @@ def usable_addon_override_files(config_dir: Path, name: str) -> list[Path]:
     without the join instead of failing; the next start after the target picks it up."""
     usable: list[Path] = []
     for path in deployment.addon_override_files(config_dir, name):
-        target = offer_target(path, name)
+        target = offer_target(path, name) or linked_target(path, name)
         if target is not None:
             missing = [net for net in external_networks(path) if not network_exists(net)]
             if missing and is_optional_docking(path):
@@ -1208,10 +1754,10 @@ def late_joins(
     run = run or status.run_command
     wanted: dict[tuple[str, str], str] = {}
     for path in deployment.addon_override_files(config_dir, name):
-        target = offer_target(path, name)
+        target = offer_target(path, name) or linked_target(path, name)
         if target is None:
             continue
-        doc = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
+        doc = _compose_document(path)
         networks = external_networks(path)
         # As usable_addon_override_files: `up` takes this file whole or not at all, so a
         # service is named only once every network of the file exists.
@@ -1553,7 +2099,7 @@ def generate_image_mirror_override(config_dir: Path, repo_root: Path, mirror: st
         path = config_dir / "overrides" / name
         if not path.is_file():
             continue
-        doc = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
+        doc = _compose_document(path)
         for service, body in (doc.get("services") or {}).items():
             if isinstance(body, dict) and isinstance(body.get("image"), str):
                 chosen[service] = body["image"].removeprefix(mirror)
@@ -1599,7 +2145,7 @@ def addon_image_mirror_override(
         if isinstance(body.get("image"), str)
     }
     for path in overrides:
-        doc = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
+        doc = _compose_document(path)
         for service, body in (doc.get("services") or {}).items():
             if service in defined and isinstance(body, dict) and isinstance(body.get("image"), str):
                 chosen[service] = body["image"]

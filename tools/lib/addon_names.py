@@ -28,6 +28,7 @@ from . import (
     client_bounds,
     common,
     deployment,
+    service_grants,
 )
 from . import catalog_fetch as cf
 from . import name_layers as nl
@@ -252,7 +253,7 @@ def _unhashed_references(
     """The files the manifest and the Compose file name that the content hash leaves out."""
 
     def place(written: str) -> tuple[Path, str | None]:
-        target = (root / written).resolve()
+        target = common.resolve_no_loop(root / written)
         inside = target == root or root in target.parents
         return target, target.relative_to(root).as_posix() if inside else None
 
@@ -304,8 +305,8 @@ def uncovered(
 
     def left_out(path: str) -> bool:
         try:
-            target = (root / path).resolve()
-        except (OSError, RuntimeError, ValueError):  # RuntimeError: a loop of links
+            target = common.resolve_no_loop(root / path)
+        except (OSError, RuntimeError, ValueError):  # OSError: a loop of links
             return True
         if target == root:
             return False
@@ -778,6 +779,9 @@ class Review:
     # Refused at install and upgrade; on the way back the sync leaves such a client out.
     export_refusals: tuple[str, ...]
     records: Records | None  # None: the state cannot be read
+    # What the add-on's service accounts ask to be granted; recorded with the confirmation
+    # (ADR 0060).
+    requests: tuple[service_grants.Request, ...] = ()
 
     @property
     def required(self) -> bool:
@@ -849,7 +853,8 @@ def review(
             way_back,
         )  # fmt: skip
     )
-    return Review(o, previous, confirmed, refusals, tuple(exports), records)
+    requests = tuple(grant_requests(config_dir, repo_root, o, records))
+    return Review(o, previous, confirmed, refusals, tuple(exports), records, requests)
 
 
 def check_again(
@@ -1002,6 +1007,26 @@ def _platform_name_refusals(
             yield refusal
 
 
+def grant_requests(
+    config_dir: Path, repo_root: Path, o: Offer, records: Records | None
+) -> list[service_grants.Request]:
+    """What the service accounts of `o` ask the operator to grant: the audiences outside
+    their namespace that other modules serve for services (lib/service_grants.py)."""
+    rows = o.rows(o.confirmation)
+    if records is None or not rows:
+        return []
+    others = [r for r in records.register.entries if r.owner != o.module]
+    try:
+        candidate = rs.load_register(register_path(repo_root)).with_installation(
+            nl.InstallationRegister(tuple(others + rows))
+        )
+    except nl.InvalidRegister:
+        return []
+    return service_grants.requests(
+        candidate, service_grants.offers(config_dir, repo_root, candidate), o.accounts
+    )
+
+
 def _layer_refusals(
     config_dir: Path,
     repo_root: Path,
@@ -1039,9 +1064,13 @@ def _layer_refusals(
             )
     register = rs.load_register(register_path(repo_root))
     candidate = register.with_installation(nl.InstallationRegister(tuple(rows)))
+    # A foreign audience an account may be granted is no refusal: it is shown with the names
+    # and recorded once they are confirmed (ADR 0060). Every other one stays refused.
+    asked = {(r.account, r.audience) for r in grant_requests(config_dir, repo_root, o, records)}
     for account in o.accounts:
         _, _, notes = rs.account_limits(
-            candidate, account["id"], o.module, account["roles"], account["audiences"]
+            candidate, account["id"], o.module, account["roles"], account["audiences"],
+            frozenset(a for acc, a in asked if acc == account["id"]),
         )
         yield from notes
         if account["realm_management_roles"] and (account["id"], "service-account") in o.own:
@@ -1071,6 +1100,11 @@ def summary(review: Review) -> dict:
         "roles": list(o.roles),
         "service_accounts": list(o.accounts),
         "audiences": list(o.audiences),
+        "service_grants": [
+            {"account": r.account, "audience": r.audience, "effects": "".join(r.effects),
+             "served_by": r.module, "declared": "".join(r.declared)}
+            for r in review.requests
+        ],
         "images": list(o.images),
         "refusals": [*review.refusals, *review.export_refusals],
     }
@@ -1114,6 +1148,18 @@ def describe(review: Review) -> str:
             name = audience["audience"]
             lines.append(f"    {name} ({mark(name, 'audience')}); effects: {effects}")
             lines += [f"      {tool}" for tool in audience["tools"]]
+    if review.requests:
+        lines.append("  service grants asked for (recorded with this confirmation):")
+        for r in review.requests:
+            lines.append(
+                f"    {r.account} -> {r.audience} ({''.join(r.effects)}); {r.audience} is "
+                f"served by {r.module}, which declares {''.join(r.declared) or 'no effect'}"
+            )
+        lines.append(
+            "    The confirmation covers the account's declaration above; what the serving "
+            "module declares is read when the grant is recorded and again by every realm sync, "
+            "and a grant it no longer allows stays inactive."
+        )
     if o.images:
         lines.append("  images:")
         lines += [f"    {image}" for image in o.images]

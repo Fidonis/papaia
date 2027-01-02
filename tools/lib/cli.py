@@ -118,6 +118,7 @@ from . import (
     rollback_scope,
     secrets,
     service_accounts,
+    service_grants,
     settings,
     setup_answers,
     stack_network,
@@ -5970,6 +5971,7 @@ def build_parser() -> argparse.ArgumentParser:
     cli_catalog.add_parsers(sub)
     chat_optin.add_parsers(sub)
     people_members.add_parsers(sub)
+    service_grants.add_parsers(sub)
     prerelease_anchor.add_parsers(sub)
     module_offer.add_parsers(sub)
     cli_pki.add_parsers(sub)

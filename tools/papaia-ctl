@@ -301,6 +301,13 @@
 #                            needs a second person; --roles: realm roles of the person
 #                            that reach the audience in an exchanged token (ADR 0040)
 #   papaia-ctl pairing revoke --client=NAME --audience=NAME [--config-dir=PATH]
+#   papaia-ctl service-grant list [--json] [--config-dir=PATH] — service accounts the operator
+#                            let reach an audience another module serves for services
+#   papaia-ctl service-grant approve --account=NAME --audience=NAME [--effects=rwdx]
+#                            [--accept-grant=SHA256] [--config-dir=PATH] — shows the grant with
+#                            its hash; exit 4 until that hash is confirmed; a write grant needs
+#                            a second person while approvals.four_eyes is on
+#   papaia-ctl service-grant revoke --account=NAME --audience=NAME [--config-dir=PATH]
 #   papaia-ctl paperless-gate list [--json] [--config-dir=PATH] — service accounts admitted
 #                            to the Paperless gate and those waiting for a second person
 #   papaia-ctl paperless-gate approve --account=svc-<module>-<purpose> [--effects=read]
@@ -355,7 +362,7 @@ COMPOSE_FILE="$REPO_ROOT/src/docker-compose.yml"
 usage() {
     # Prints the header block above verbatim -- keep this range in step with it
     # whenever a command or flag line is added.
-    sed -n '2,348p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
+    sed -n '2,355p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
 }
 
 # --- command libraries --------------------------------------------------------
@@ -410,6 +417,8 @@ source "$SH_LIB/catalog.sh"
 source "$SH_LIB/audit.sh"
 # shellcheck source=lib/sh/pairing.sh
 source "$SH_LIB/pairing.sh"
+# shellcheck source=lib/sh/service_grant.sh
+source "$SH_LIB/service_grant.sh"
 # shellcheck source=lib/sh/paperless_gate.sh
 source "$SH_LIB/paperless_gate.sh"
 # shellcheck source=lib/sh/delegations.sh
@@ -498,6 +507,7 @@ case "$cmd" in
     work)          cmd_work "$@" ;;
     audit)         cmd_audit "$@" ;;
     pairing)       cmd_pairing "$@" ;;
+    service-grant) cmd_service_grant "$@" ;;
     paperless-gate) cmd_paperless_gate "$@" ;;
     addon)
         sub="${1:-}"; shift || true

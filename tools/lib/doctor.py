@@ -1990,12 +1990,16 @@ def _check_certificates(ctx: Context) -> CheckResult:
             verdict = WARN
         else:
             verdict = PASS
+        held = path.name.endswith(pki.HELD_SUFFIX)
+        if held and verdict == PASS:
+            verdict = WARN  # set aside, its request being held back: still valid, no longer in use
         items.append(
             {
                 "path": label,
                 "not_after": not_after.strftime("%Y-%m-%dT%H:%M:%SZ"),
                 "days_left": days,
                 "status": verdict,
+                **({"note": "set aside, its request is held back (docs/pki.md)"} if held else {}),
             }
         )
 

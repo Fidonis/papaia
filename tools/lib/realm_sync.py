@@ -557,6 +557,10 @@ KIND = "papaia.kind"
 WITHHELD = "papaia.withheld"
 SERVICE_ACCOUNT = "service-account"
 ACCOUNT_EFFECTS = ("read", "write", "send", "delete", "check")
+# The effect of a declared operation -> the letter a client is released for at the server
+# (the kit's allow list knows read, write, delete and check; an operation that sends cannot
+# be released through a pairing or a service grant).
+OPERATION_LETTERS = {"read": "r", "write": "w", "delete": "d", "check": "x"}
 MAX_ACCOUNT_AUDIENCES = 12
 MAX_ACCOUNT_ROLES = 20
 # The one person-only audience a declared account may reach: papaia-people lists it the persons
@@ -1372,6 +1376,41 @@ def _trusted(
         )
 
 
+_MISSING = object()
+
+
+def _read_trusted_yaml(
+    path: Path, *, folder: int | None, owners: tuple[int, ...] | None, grants: str
+) -> object:
+    """The YAML document of `path`, `_MISSING` when there is no file. The file and its directory
+    must belong to the user running papaia-ctl and not be writable by anyone else; a
+    symbolic link is refused. `folder`: a descriptor of the directory of `path`, which is
+    then opened relative to it; `owners`: the owners trusted instead (see `_trusted`)."""
+    try:
+        if folder is None:
+            fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW)
+        else:
+            fd = os.open(path.name, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC, dir_fd=folder)
+    except FileNotFoundError:
+        return _MISSING
+    except OSError as exc:
+        raise RealmSyncError(f"{path} cannot be opened safely: {exc.strerror}") from None
+    with os.fdopen(fd, "rb") as fh:
+        st = os.fstat(fh.fileno())
+        if not stat.S_ISREG(st.st_mode):
+            raise RealmSyncError(f"{path} is not a regular file")
+        _trusted(st, path, grants, owners=owners)
+        _trusted(os.stat(path.parent) if folder is None else os.fstat(folder), path.parent,
+                 grants, owners=owners)
+        if st.st_size > _MAX_FILE_BYTES:
+            raise RealmSyncError(f"{path} is larger than {_MAX_FILE_BYTES} bytes")
+        raw = fh.read(_MAX_FILE_BYTES + 1)
+    try:
+        return yaml.safe_load(raw.decode("utf-8"))
+    except (yaml.YAMLError, UnicodeDecodeError) as exc:
+        raise RealmSyncError(f"{path} is not valid YAML: {exc}") from None
+
+
 def load_pairings(
     path: Path,
     register: Register,
@@ -1383,30 +1422,200 @@ def load_pairings(
     belong to the user running papaia-ctl and not be writable by anyone else; a
     symbolic link is refused. `folder`: a descriptor of the directory of `path`, which is
     then opened relative to it; `owners`: the owners trusted instead (see `_trusted`)."""
-    try:
-        if folder is None:
-            fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW)
+    doc = _read_trusted_yaml(path, folder=folder, owners=owners, grants="exchange rights")
+    return [] if doc is _MISSING else parse_pairings(doc, register)
+
+
+# ─────────────────────────────────────────────────────────────────────────
+# service grants
+# ─────────────────────────────────────────────────────────────────────────
+
+SERVICE_GRANTS_FORMAT = "papaia.service-grants/1"
+_MAX_SERVICE_GRANTS = 500
+
+
+@dataclass(frozen=True)
+class ServiceGrant:
+    """The operator's confirmation that one service account reaches one audience another
+    module serves for service identities (ADR 0060), with the effects it is released for.
+    A write grant is confirmed like a write pairing: by a second host account, or by the
+    one that asked while approvals.four_eyes is off."""
+
+    account: str
+    audience: str
+    effects: tuple[str, ...]
+    confirmed: bool
+    requested_by: str | None = None
+    confirmed_by: str | None = None
+    # The operator revoked it. The row stays, so that a later request of an add-on does not
+    # bring it back: only `service-grant approve` does. It grants nothing.
+    revoked: bool = False
+    # The add-on whose account asked for it, where one did: a revocation binds to it and the
+    # audience, whatever the account is called later.
+    module: str | None = None
+
+    @property
+    def writes(self) -> bool:
+        return any(e in WRITE_EFFECTS for e in self.effects)
+
+    @property
+    def self_approved(self) -> bool:
+        return (
+            self.confirmed
+            and self.writes
+            and self.requested_by is not None
+            and self.requested_by == self.confirmed_by
+        )
+
+
+def service_grants_path(config_dir: Path) -> Path:
+    return config_dir / "security" / "service-grants.yaml"
+
+
+# Audiences that steer the platform: no service account is granted them by a confirmation;
+# the callers of the manager's routes are listed by the manager's own path
+# (lib/addon_azp.py, OWN_FOLDERS).
+CONTROL_PLANE_AUDIENCES = frozenset({"papaia-manager-api"})
+# The audiences served by the core itself that a service account may be granted: the
+# registry, which add-ons use for their accounts' connections, and the preference store.
+# Any other audience of the core is refused, also one a later release adds with `service`;
+# an audience of an installed add-on needs no entry here.
+CORE_GRANTABLE_AUDIENCES = frozenset({"papaia-connect", "papaia-prefs"})
+_GRANT_ACCOUNT_RE = re.compile(r"\A[a-z][a-z0-9]*(-[a-z0-9]+)*\Z")
+
+
+def grantable_audience_refusal(register: Register, audience: str) -> str | None:
+    """Why no service account is granted `audience` whatever its exposes entry says, None
+    when it may be: an audience that exchanges tokens, one the core pairs itself, one with a
+    path of its own (the persons of papaia-people, the reading accounts) or one of persons
+    only."""
+    if audience in register.exchange_clients():
+        return f"{audience} exchanges tokens and is never an audience"
+    if audience in PLATFORM_AUDIENCES or audience in READ_ONLY_ACCOUNTS:
+        return f"{audience} has its own path for accounts"
+    if audience == MEMBERS_AUDIENCE:
+        return f"{audience} lists persons and is confirmed with 'addon members allow'"
+    if audience in PERSON_ONLY_AUDIENCES:
+        return f"{audience} admits persons only"
+    if audience in CONTROL_PLANE_AUDIENCES:
+        return f"{audience} is the control plane of the platform and is never granted"
+    return None
+
+
+def parse_service_grants(doc: object, register: Register) -> list[ServiceGrant]:
+    label_file = "service-grants.yaml"
+    doc = _exact_keys(doc, frozenset({"format", "grants"}), label_file)
+    if doc["format"] != SERVICE_GRANTS_FORMAT:
+        raise RealmSyncError(f"{label_file}: format must be {SERVICE_GRANTS_FORMAT}")
+    rows = doc["grants"]
+    if not isinstance(rows, list) or len(rows) > _MAX_SERVICE_GRANTS:
+        raise RealmSyncError(
+            f"{label_file}: grants must be a list of at most {_MAX_SERVICE_GRANTS}"
+        )
+    grants: list[ServiceGrant] = []
+    seen: set[tuple[str, str]] = set()
+    for index, row in enumerate(rows):
+        label = f"{label_file}: grant {index + 1}"
+        if not isinstance(row, dict):
+            raise RealmSyncError(f"{label}: must be a mapping")
+        _exact_keys({k: v for k, v in row.items() if k not in (*_PAIRING_PERSONS, "module")},
+                    frozenset({"account", "audience", "effects", "state"}), label)
+        module = row.get("module")
+        if module is not None and not (
+            isinstance(module, str) and len(module) <= 64 and _GRANT_ACCOUNT_RE.match(module)
+        ):
+            raise RealmSyncError(f"{label}: module is not a module name")
+        persons = {k: _pairing_person(row.get(k), f"{label}: {k}") for k in _PAIRING_PERSONS}
+        # An account that is gone (its add-on was upgraded to a version without it, a
+        # platform account was renamed) keeps its row inactive, as a vanished audience does;
+        # `revoke` and the uninstall still remove it.
+        account = row["account"]
+        if account in register.service_accounts:
+            if register.service_accounts[account].test_profile_only:
+                raise RealmSyncError(f"{label}: {account!r} exists only in the test profile")
+        elif not (
+            isinstance(account, str) and len(account) <= 64 and _GRANT_ACCOUNT_RE.match(account)
+        ):
+            raise RealmSyncError(f"{label}: {account!r} is not a name of a service account")
+        # The audience of an add-on that is gone keeps its grant recorded and inactive.
+        audience = row["audience"]
+        if not register.dormant_audience(audience):
+            audience = register.check(audience, "audience", label)
+            refusal = grantable_audience_refusal(register, audience)
+            if refusal:
+                raise RealmSyncError(f"{label}: {refusal}")
+        effects = row["effects"]
+        if (
+            not isinstance(effects, list)
+            or not effects
+            or len(set(effects)) != len(effects)
+            or not all(e in EFFECTS for e in effects)
+        ):
+            raise RealmSyncError(f"{label}: effects must be distinct letters out of {EFFECTS}")
+        if row["state"] not in ("confirmed", "pending", "revoked"):
+            raise RealmSyncError(f"{label}: state must be confirmed, pending or revoked")
+        if (account, audience) in seen:
+            raise RealmSyncError(f"{label}: {account} -> {audience} is listed twice")
+        seen.add((account, audience))
+        grant = ServiceGrant(
+            account, audience, tuple(e for e in EFFECTS if e in effects),
+            row["state"] == "confirmed", persons["requested_by"], persons["confirmed_by"],
+            row["state"] == "revoked", module,
+        )
+        if grant.confirmed and grant.writes and (
+            grant.requested_by is None or grant.confirmed_by is None
+        ):
+            raise RealmSyncError(
+                f"{label}: {account} -> {audience} writes or deletes and is confirmed without "
+                "naming who asked and who confirmed it (requested_by and confirmed_by)"
+            )
+        grants.append(grant)
+    for account in sorted({g.account for g in grants}):
+        if sum(1 for g in grants if g.account == account) > MAX_ACCOUNT_AUDIENCES:
+            raise RealmSyncError(
+                f"{label_file}: {account} has more than {MAX_ACCOUNT_AUDIENCES} grants"
+            )
+    return grants
+
+
+def load_service_grants(
+    path: Path,
+    register: Register,
+    *,
+    folder: int | None = None,
+    owners: tuple[int, ...] | None = None,
+) -> list[ServiceGrant]:
+    """The grants in `path`; no file grants nothing. Trusted like pairings.yaml."""
+    doc = _read_trusted_yaml(path, folder=folder, owners=owners, grants="service grants")
+    return [] if doc is _MISSING else parse_service_grants(doc, register)
+
+
+def counted_service_grants(
+    config_dir: Path, register: Register, *, recorded: list[ServiceGrant] | None = None
+) -> tuple[list[ServiceGrant], list[str]]:
+    """The grants of the installation as they count, with a note for each one set back: a
+    write grant its requester confirmed alone waits for a second person again while
+    approvals.four_eyes is on, as a write pairing does (`honour_four_eyes`)."""
+    grants = (
+        load_service_grants(service_grants_path(config_dir), register)
+        if recorded is None else recorded
+    )
+    grants = [g for g in grants if not g.revoked]
+    if not any(g.self_approved for g in grants) or self_approval_allowed(config_dir):
+        return grants, []
+    kept: list[ServiceGrant] = []
+    notes: list[str] = []
+    for grant in grants:
+        if grant.self_approved:
+            kept.append(replace(grant, confirmed=False))
+            notes.append(
+                f"service grant {grant.account} -> {grant.audience} was approved by "
+                f"{grant.confirmed_by} alone; approvals.four_eyes is on, so it waits for a "
+                "second person (papaia-ctl service-grant approve)"
+            )
         else:
-            fd = os.open(path.name, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC, dir_fd=folder)
-    except FileNotFoundError:
-        return []
-    except OSError as exc:
-        raise RealmSyncError(f"{path} cannot be opened safely: {exc.strerror}") from None
-    with os.fdopen(fd, "rb") as fh:
-        st = os.fstat(fh.fileno())
-        if not stat.S_ISREG(st.st_mode):
-            raise RealmSyncError(f"{path} is not a regular file")
-        _trusted(st, path, owners=owners)
-        _trusted(os.stat(path.parent) if folder is None else os.fstat(folder), path.parent,
-                 owners=owners)
-        if st.st_size > _MAX_FILE_BYTES:
-            raise RealmSyncError(f"{path} is larger than {_MAX_FILE_BYTES} bytes")
-        raw = fh.read(_MAX_FILE_BYTES + 1)
-    try:
-        doc = yaml.safe_load(raw.decode("utf-8"))
-    except (yaml.YAMLError, UnicodeDecodeError) as exc:
-        raise RealmSyncError(f"{path} is not valid YAML: {exc}") from None
-    return parse_pairings(doc, register)
+            kept.append(grant)
+    return kept, notes
 
 
 # ─────────────────────────────────────────────────────────────────────────
@@ -1938,6 +2147,8 @@ class Plan:
     # declared key of one that is not set up as a reader now (`apply_keys`).
     prefs_readers: frozenset[str] = frozenset()
     idle_readers: frozenset[tuple[str, str]] = frozenset()
+    # The confirmed service grants the plan assigns: audience -> account -> effect letters.
+    service_grants: dict[str, dict[str, tuple[str, ...]]] = field(default_factory=dict)
 
 
 def _resolve_person(value: object, module: Module, label: str) -> str:
@@ -2014,11 +2225,18 @@ def _purpose(value: object, label: str) -> dict[str, str]:
 
 
 def account_limits(
-    register: Register, account: str, module: str, roles: list, audiences: list
+    register: Register,
+    account: str,
+    module: str,
+    roles: list,
+    audiences: list,
+    granted: frozenset[str] = frozenset(),
 ) -> tuple[list, list, list[str]]:
     """(roles, audiences, notes): what a service account may get of what it declares. One
     from the installation register holds roles of its own module and `prefs-read` only and
-    names audiences of its own namespace (ADR 0049); every other account keeps its lists."""
+    names audiences of its own namespace, and besides them the foreign audiences the
+    operator confirmed for it (`granted`, ADR 0060; ADR 0049); every other account keeps its
+    lists."""
     row = register.installed.get((account, "service-account"))
     if row is None:
         return roles, audiences, []
@@ -2032,6 +2250,8 @@ def account_limits(
     def own(audience: object) -> bool:
         if not isinstance(audience, str):
             return False
+        if audience in granted:
+            return True
         found = register.installed.get((audience, "audience"))
         return found is not None and found.namespace == row.namespace
 
@@ -2048,6 +2268,36 @@ def account_limits(
         if not own(audience)
     ]
     return [r for r in roles if may_hold(r)], [a for a in audiences if own(a)], notes
+
+
+def _granted_only(register: Register, account: Account, audience: str) -> bool:
+    """Whether `audience` is on the account of an installed add-on only because a grant let
+    it through `account_limits`: a foreign audience, not one of its own namespace."""
+    row = register.installed.get((account.id, "service-account"))
+    if row is None:
+        return False
+    own = register.installed.get((audience, "audience"))
+    return own is None or own.namespace != row.namespace
+
+
+def core_audience_refusal(served_by: str | None, audience: str) -> str | None:
+    """Why an audience served by a module of the core is not granted: only those named in
+    CORE_GRANTABLE_AUDIENCES are. None for the audience of an add-on."""
+    if served_by in CORE_OWNERS and audience not in CORE_GRANTABLE_AUDIENCES:
+        return f"{audience} is an audience of the core that is not on the list of grantable ones"
+    return None
+
+
+def offered_effects(entry: dict) -> set[str]:
+    """The effect letters the operations of an `exposes` entry declare and a client can be
+    released for (OPERATION_LETTERS)."""
+    letters: set[str] = set()
+    operations = entry.get("operations")
+    for operation in operations if isinstance(operations, list) else []:
+        effect = operation.get("effect") if isinstance(operation, dict) else None
+        if isinstance(effect, str) and effect in OPERATION_LETTERS:
+            letters.add(OPERATION_LETTERS[effect])
+    return letters
 
 
 def _account_role_refusal(register: Register, module: str, role: str) -> str | None:
@@ -2137,6 +2387,7 @@ def _parse_accounts(
     register: Register,
     label: str,
     notes: list[str] | None = None,
+    granted: frozenset[tuple[str, str]] = frozenset(),
 ) -> list[Account]:
     """The service accounts of one exposes entry (security 1.9, kit exposes schema). A
     declaration that could never be created stops the sync before any change."""
@@ -2190,7 +2441,8 @@ def _parse_accounts(
             account["audiences"], MAX_ACCOUNT_AUDIENCES, f"{sa_label}: audiences"
         )
         declared_roles, declared_audiences, withheld = account_limits(
-            register, name, module.name, declared_roles, declared_audiences
+            register, name, module.name, declared_roles, declared_audiences,
+            frozenset(a for acc, a in granted if acc == name),
         )
         if notes is not None:
             notes.extend(withheld)
@@ -2616,6 +2868,7 @@ def build_plan(
     members_confirmed: dict[tuple[str, str], frozenset[str]] | None = None,
     person_policies: bool = True,
     external_idp: bool = False,
+    service_grants: list[ServiceGrant] | tuple[ServiceGrant, ...] = (),
 ) -> Plan:
     """The target state of the managed objects; RealmSyncError for anything not
     acceptable. Nothing is read from or written to Keycloak here. `core_audiences` are
@@ -2637,7 +2890,11 @@ def build_plan(
     audience person-only, so there is none to refuse. `external_idp`: the installation
     signs in with an external identity provider. A preferences reader (ADR 0046) then
     needs no public key here, since the core writes no client; on the bundled Keycloak its
-    pairing is assigned only with the key, also for a plan without client policies."""
+    pairing is assigned only with the key, also for a plan without client policies.
+    `service_grants` are the confirmed grants of service accounts to audiences another
+    module serves for services (`counted_service_grants`, ADR 0060); without any the plan is
+    the one it was before them."""
+    granted_pairs = frozenset((g.account, g.audience) for g in service_grants if g.confirmed)
     clients: dict[str, ClientSpec] = {}
     own_roles: dict[str, set[str]] = {}
     visible: set[str] = set()
@@ -2646,6 +2903,9 @@ def build_plan(
     paperless_modules: set[str] = set()
     # The identity kinds each installed audience accepts (exposes `identity`).
     identities: dict[str, set[str]] = {}
+    # The effect letters the declared operations of each installed audience carry.
+    offered: dict[str, set[str]] = {}
+    served_by: dict[str, str] = {}
     accounts: list[Account] = []
     notes: list[str] = []
     product_clients = register.product_clients()
@@ -2717,6 +2977,8 @@ def build_plan(
                     if audience == PAPERLESS_AUDIENCE:
                         paperless_modules.add(module.name)
                     identities.setdefault(audience, set()).update(identity or ())
+                    offered.setdefault(audience, set()).update(offered_effects(entry))
+                    served_by.setdefault(audience, module.name)
                     if audience in product_clients:
                         manage(audience, module.name)
                     person_only = audience in PERSON_ONLY_AUDIENCES or entry.get("kind") == "me"
@@ -2748,7 +3010,8 @@ def build_plan(
                 holders.add(_check_delegation(entry["delegation"], module, entry_label))
             if "service_accounts" in entry:
                 accounts += _parse_accounts(
-                    entry["service_accounts"], module, register, entry_label, notes
+                    entry["service_accounts"], module, register, entry_label, notes,
+                    granted_pairs,
                 )
         widget_visible[module.name] = _widget_roles(module)
         if module.name in register.declarers:
@@ -2917,6 +3180,63 @@ def build_plan(
 
     # Service accounts: one client each, with the scopes of its installed audiences only.
     # It obtains an audience with client_credentials and scope=aud-<a>; no exchange.
+    # Service grants (ADR 0060): the audience joins the accounts' own, checked again here
+    # against what the exposing side declares now.
+    granted_active: dict[str, dict[str, tuple[str, ...]]] = {}
+    for grant in service_grants:
+        if grant.revoked:
+            continue
+        text = f"service grant {grant.account} -> {grant.audience} ({''.join(grant.effects)})"
+        position = next((i for i, a in enumerate(accounts) if a.id == grant.account), None)
+        why = None
+        if not grant.confirmed:
+            why = "waiting for approval, not assigned"
+        elif position is None:
+            why = "inactive until the account is installed"
+        elif grant.audience not in audiences:
+            why = "inactive until the audience is installed"
+        elif grant.audience in held_audiences:
+            why = "not assigned while its add-on differs from its confirmed names"
+        elif (refusal := grantable_audience_refusal(register, grant.audience)) is not None:
+            why = f"not assigned: {refusal}"
+        elif (refusal := core_audience_refusal(
+            served_by.get(grant.audience), grant.audience
+        )) is not None:
+            why = f"not assigned: {refusal}"
+        elif "service" not in identities.get(grant.audience, set()):
+            why = f"not assigned: {grant.audience} offers no service identity"
+        elif not set(grant.effects) <= offered.get(grant.audience, set()):
+            why = (
+                "not assigned: the effects are not all declared by the exposing entry "
+                f"({''.join(e for e in EFFECTS if e in offered.get(grant.audience, set()))})"
+            )
+        if why is None:
+            account = accounts[position]
+            if grant.audience in account.audiences:
+                pass
+            elif (account.id, "service-account") in register.installed:
+                # An account of an installed add-on reaches what it asks for and what the
+                # operator confirmed: a request that is gone takes the grant with it.
+                why = "inactive: the add-on no longer asks for the audience"
+            elif len(account.audiences) >= MAX_ACCOUNT_AUDIENCES:
+                why = f"not assigned: at most {MAX_ACCOUNT_AUDIENCES} audiences per account"
+            else:
+                accounts[position] = replace(
+                    account, audiences=(*account.audiences, grant.audience)
+                )
+        if why is not None:
+            notes.append(f"{text}: {why}")
+            if position is not None and _granted_only(register, accounts[position], grant.audience):
+                # The grant let the audience through `account_limits`; without a valid grant
+                # the account does not reach it.
+                accounts[position] = replace(
+                    accounts[position],
+                    audiences=tuple(a for a in accounts[position].audiences
+                                    if a != grant.audience),
+                )
+            continue
+        granted_active.setdefault(grant.audience, {})[grant.account] = grant.effects
+
     members: dict[str, Account] = {}
     readers: dict[str, str] = {}  # audience of READ_ONLY_ACCOUNTS -> the account holding it
     for account in accounts:
@@ -3108,6 +3428,7 @@ def build_plan(
             )
         ),
         held_audiences=held_audiences,
+        service_grants={a: dict(sorted(g.items())) for a, g in sorted(granted_active.items())},
         held_scopes=frozenset(register.exchange_scope(a) for a in held_audiences),
         held_token_roles=frozenset(
             name
@@ -6391,6 +6712,7 @@ def sync(tree: dict, config_dir: Path, repo_root: Path, *, check: bool = False) 
 
         modules = load_modules(config_dir, repo_root, root, register.installed_modules())
         pairings, four_eyes_notes = counted_pairings(config_dir, register)
+        grants, grant_notes = counted_service_grants(config_dir, register)
         members_confirmed = people_members.confirmed(config_dir)
         from . import paperless_gate_services  # it imports this module
 
@@ -6413,8 +6735,10 @@ def sync(tree: dict, config_dir: Path, repo_root: Path, *, check: bool = False) 
             relay_jwks=relay_jwks,
             chat_clients=chat_relay.chat_clients(common.cluster_profiles(root)),
             members_confirmed=members_confirmed,
+            service_grants=grants,
         )
         plan.notes.extend(four_eyes_notes)
+        plan.notes.extend(grant_notes)
         from . import topology  # through render_core it imports this module
 
         admin_hosts = topology.admin_hosts_value(config_dir, root)
@@ -6743,6 +7067,7 @@ def installation_plan(
     register = layered_register(config_dir)
     modules = load_modules(config_dir, repo_root, root, register.installed_modules())
     pairings, four_eyes_notes = counted_pairings(config_dir, register)
+    grants, grant_notes = counted_service_grants(config_dir, register)
     if catalog_doc is None:
         relay_eligible, relay_jwks = _chat_relay_inputs(config_dir, repo_root, pairings)
     elif any(p.client == chat_relay.RELAY for p in pairings):
@@ -6772,8 +7097,10 @@ def installation_plan(
         chat_clients=chat_relay.chat_clients(common.cluster_profiles(root)),
         person_policies=person_policies,
         external_idp=root.get("AUTH_PROVIDER", "internal_keycloak") != "internal_keycloak",
+        service_grants=grants,
     )
     plan.notes.extend(four_eyes_notes)
+    plan.notes.extend(grant_notes)
     return plan, pairings
 
 

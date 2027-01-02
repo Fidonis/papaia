@@ -152,6 +152,29 @@ a network that is not scoped to the module, a core network or a `requires.addon_
 below 17 is a malformed manifest. A core below generation 22 refuses the add-on
 (`INCOMPATIBLE` naming `networks.join_addons[<i>].optional`, or the unknown field).
 
+## A network of its own for a service grant
+
+A module that calls the services of other add-ons from a component of its own (the workflow
+module) offers no address on a network for it, and no add-on names one in
+`networks.join_addons`. Instead, while a service grant from an account of the module to an
+audience an installed add-on serves is active, the core creates one internal network for the
+pair with two members, the module's component and the add-on's service
+([ADR 0061](adr/0061-give-a-service-grant-a-network-of-its-own-between-a-modules-component-and-the-add-ons-service.md)).
+The add-on's override (`docker-compose.<add-on>-link-<module>.override.yml`) creates it as a
+plain `bridge` network that is `internal` and has `gateway_mode_ipv4: isolated` (Docker Engine 28.0 or
+newer; an older engine, or one that cannot be asked, creates the network without the option,
+so the host keeps an address on it, and a warning says so), labelled
+`de.fidonis.papaia.link: <module>:<add-on>`; the
+module's override is a file of its own, optional like a docking
+(`docker-compose.<module>-linked-<add-on>.override.yml`), so a missing link network never takes
+a docking of the module onto the same add-on down with it.
+The service must serve `https` under a name its `pki:` certificate covers, and its name must
+be no name of another server of the module or the core. Without an active grant neither file
+is written; `start` and `restore` disconnect a running container from a link network no
+override names any more (`addon start` alone does not). The two ends share a Docker daemon: in a distributed installation a link is made only
+when the module and the add-on are on the same node; for two nodes neither file is written and
+a warning names both nodes.
+
 ## An add-on that started first
 
 An add-on that comes up while the offered network is missing runs without it, although the

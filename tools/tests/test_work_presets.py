@@ -356,6 +356,17 @@ def test_presets_beyond_the_limits_are_left_out(tmp_path, monkeypatch):
     assert _ids(config_dir) == ["operator.notes"]
 
 
+def test_a_file_that_is_a_loop_of_links_is_refused_whatever_the_python(tmp_path):
+    config_dir = _probe(tmp_path, {})
+    path, manifest = _second_addon(tmp_path, {})
+    (path / "loop.yaml").symlink_to(path / "loop.yaml")
+    manifest["work"]["presets"] = [{"id": "second.a", "title": TITLE, "file": "loop.yaml"}]
+
+    faults, _ = _faults(config_dir, "second", path, manifest)
+
+    assert len(faults) == 1 and "'file' cannot be followed" in faults[0]
+
+
 def test_a_file_path_that_leaves_the_add_on_is_refused(tmp_path):
     config_dir = _probe(tmp_path, {})
     path, manifest = _second_addon(tmp_path, {})

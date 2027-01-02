@@ -16,6 +16,10 @@ knowledge map (lib/knowledge_map_access.py): a server refuses the whole file whe
 entry fails its checks, so a shared file would let a fault in one list lock out every
 server, and each server sees only the clients released for it.
 
+A list also releases every service account the operator granted the audience (a service
+grant, lib/service_grants.py, ADR 0060) while the sync assigns it the scope, with the
+effects of the grant.
+
 A list releases every client of a confirmed pairing with its audience that the realm
 sync assigned (the exchange scope `aud-<audience>` is an optional scope of the client),
 with the pairing's effects (`r` read, `w` write, `d` delete, `x` check). A pairing that
@@ -197,6 +201,14 @@ def released(
         clients[pairing.client] = [
             me_area.EFFECT_NAMES[e] for e in rs.EFFECTS if e in pairing.effects
         ]
+    # The service accounts the operator granted the audience (ADR 0060): the plan lists only
+    # the grants it assigns, so an account is on the list exactly while it holds the scope.
+    for account, effects in plan.service_grants.get(audience, {}).items():
+        spec = plan.clients.get(account)
+        if spec is not None and scope in spec.optional_scopes:
+            clients.setdefault(
+                account, [me_area.EFFECT_NAMES[e] for e in rs.EFFECTS if e in effects]
+            )
     return dict(sorted(clients.items()))
 
 
