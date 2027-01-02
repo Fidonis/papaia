@@ -266,6 +266,20 @@ def test_a_module_interface_without_a_server_certificate_is_refused_under_kritis
     assert route.target == "http://assist-api:8080"
 
 
+def test_the_render_reads_a_module_request_for_its_structure(tmp_path):
+    """Which names are an add-on's own is judged at the install and by the run that issues
+    the certificates; the catalogue and the proxy read the block for the server names it
+    states."""
+    config, _ = _install(tmp_path, "kritis", "papaia-flow")
+    target = tmp_path / "addons" / "papaia-flow" / "papaia-app.yaml"
+    manifest = yaml.safe_load(target.read_text(encoding="utf-8"))
+    manifest["pki"]["services"][0]["server"]["dns"].append("flow.example.org")
+    target.write_text(yaml.safe_dump(manifest, sort_keys=False), encoding="utf-8")
+    catalog.build(config, REPO)
+    (route,) = ingress.addon_routes(manifest, _root("kritis"))
+    assert route.target == "https://flow-api:8080"
+
+
 def test_other_add_ons_are_not_touched_by_kritis():
     gen12 = yaml.safe_load(
         (Path(__file__).parent / "fixtures" / "addon-generation-12" / "papaia-app.yaml")

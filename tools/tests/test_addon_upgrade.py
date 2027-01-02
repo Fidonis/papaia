@@ -517,6 +517,29 @@ def test_an_upgrade_refuses_a_request_the_install_would_refuse(world, capsys):
     assert _snapshot(world["config"]) == before
 
 
+def test_an_upgrade_refuses_an_alias_another_add_on_holds_a_server_request_for(world, capsys):
+    beta = world["tmp"] / "beta"
+    beta.mkdir()
+    (beta / "papaia-app.yaml").write_text(yaml.safe_dump(
+        {"name": "beta", "pki": {"services": [{"name": "beta-api", "uid": 1,
+                                               "server": {"dns": ["beta-api"]}}]}}))
+    (beta / "docker-compose.yml").write_text(yaml.safe_dump({"services": {"beta-api": {}}}))
+    deployed = _deployment(world["config"])
+    deployed["addons"].append({"name": "beta", "path": str(beta), "active": True})
+    (world["config"] / "deployment.yaml").write_text(yaml.safe_dump(deployed))
+    compose = {"services": {"paperless": {"container_name": "beta-api"}, "paperless-gate": {
+        "network_mode": "service:paperless"}}}
+    (world["v2"] / "docker-compose.yml").write_text(yaml.safe_dump(compose), encoding="utf-8")
+    before = _snapshot(world["config"])
+
+    assert _plan(world["config"], world["repo"], world["v2"], force=True) == 2
+    err = capsys.readouterr().err
+    assert "'beta-api'" in err and "add-on 'beta'" in err
+    assert _apply(world["config"], world["repo"], world["v2"], force=True) == 2
+    assert "add-on 'beta'" in capsys.readouterr().err
+    assert _snapshot(world["config"]) == before
+
+
 def test_an_upgrade_accepts_a_request_for_its_own_services(world):
     _v2_asks(world, ["paperless", "worker"], ["paperless", "worker"])
     assert _plan(world["config"], world["repo"], world["v2"], force=True) == 0

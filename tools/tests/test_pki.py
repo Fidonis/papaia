@@ -1357,3 +1357,257 @@ def test_an_alias_another_add_on_declares_is_held_like_a_service_name(install):
                           block=_relay_block("relay", "shared-api"))
     why = _refusal(install, second, "second")
     assert why and "add-on 'first'" in why
+
+
+# ── a name is matched to its end, and a number is no name ───────────────────
+
+
+def test_a_dns_name_is_matched_to_its_end():
+    with pytest.raises(pki.PkiError):
+        pki.parse_request(
+            _asks("api\n"), "acme", "acme/papaia-app.yaml", addon=True,
+            compose={"gateway"}, aliases={"api\n"},
+        )
+
+
+def test_a_service_name_is_matched_to_its_end():
+    block = {"services": [{"name": "api\n", "uid": 1, "client": True}]}
+    with pytest.raises(pki.PkiError):
+        pki.parse_request(block, "acme", "acme/papaia-app.yaml", addon=True, compose={"api\n"})
+
+
+@pytest.mark.parametrize("name", ["0x7f000001", "0xa", "0x"])
+def test_a_number_written_in_hexadecimal_is_no_name(name):
+    with pytest.raises(pki.PkiError):
+        pki.parse_request(
+            _asks(name), "acme", "acme/papaia-app.yaml", addon=True,
+            compose={"gateway"}, aliases={name},
+        )
+
+
+def test_a_label_that_only_starts_like_a_number_is_a_name():
+    (request,) = pki.parse_request(
+        _asks("0xg", "0x1-api"), "acme", "acme/papaia-app.yaml", addon=True,
+        compose={"gateway"}, aliases={"0xg", "0x1-api"},
+    )
+    assert request.dns == ("0xg", "0x1-api")
+
+
+# ── a host name of the installation is no name of an add-on ─────────────────
+
+
+def _env_line(install, line: str) -> None:
+    env = install["config"] / ".env"
+    env.write_text(env.read_text(encoding="utf-8") + line + "\n", encoding="utf-8")
+
+
+@pytest.mark.parametrize(("key", "value"), [
+    ("PAPAIA_HOST", "http://srv01"),
+    ("PAPAIA_HOST", "srv01"),
+    ("LITELLM_PUBLIC_URL", "http://srv01:8200"),
+    ("ME_PUBLIC_URL", "https://SRV01"),
+])
+def test_a_host_name_of_the_installation_is_refused_and_holds_that_add_on(install, key, value):
+    folder = _install_later(install, "acme", ["api", "srv01"], _block("api", ["api", "srv01"]))
+    manifest = yaml.safe_load((folder / "papaia-app.yaml").read_text())
+    why = pki.addon_refusal(
+        "acme", manifest, {key: value}, addon_path=folder, config_dir=install["config"],
+        repo_root=install["repo"], newcomer=True,
+    )
+    assert why and "a name of the installation" in why
+    _env_line(install, f"{key}={value}")
+    result = _issue(install)
+    assert {"core/papaia-lifecycle", "studio/studio-db"} <= set(result.issued)
+    assert any(w.startswith("acme/api: not issued") and "the installation" in w
+               for w in result.warnings)
+
+
+def test_a_service_named_like_the_installation_host_gets_no_certificate(install):
+    block = {"services": [{"name": "srv01", "uid": 1, "client": True}]}
+    folder = _install_later(install, "acme", ["srv01"], block)
+    why = pki.addon_refusal(
+        "acme", {"name": "acme", "pki": block}, {"PAPAIA_HOST": "http://srv01"},
+        addon_path=folder, config_dir=install["config"], repo_root=install["repo"],
+        newcomer=True,
+    )
+    assert why and "is a host name of the installation" in why
+
+
+def test_the_strict_profile_holds_the_add_on_that_asks_for_a_host_name(install):
+    _install_later(install, "acme", ["api", "srv01"], _block("api", ["api", "srv01"]))
+    _env_line(install, "PAPAIA_HOST=http://srv01")
+    env = install["config"] / ".env"
+    env.write_text(env.read_text().replace("standard", "kritis"))
+    held = [r for r in pki.collect(install["config"], install["repo"]) if r.hold]
+    assert {r.label for r in held} == {"acme/api"}
+
+
+def test_a_host_setting_that_is_no_url_names_no_host(install):
+    _env_line(install, "PAPAIA_HOST=http://[srv01")
+    assert "studio/studio-db" in _issue(install).issued
+
+
+# ── a file the parsers fail on stays with its add-on ────────────────────────
+
+
+_NESTED = "[" * 5000 + "]" * 5000
+_BROKEN_COMPOSE = {
+    "date": "x-note: 2024-13-45\nservices:\n  api: {}\n",
+    "nesting": f"x-deep: {_NESTED}\nservices:\n  api: {{}}\n",
+    "include": 'include:\n  - "a\\0b"\nservices:\n  api: {}\n',
+}
+
+
+@pytest.mark.parametrize("fault", [*_BROKEN_COMPOSE, "link to itself", "include of a loop"])
+def test_a_compose_file_the_reader_fails_on_stays_with_its_add_on(install, fault):
+    folder = _install_later(install, "acme", ["api"], _block("api", ["api"]))
+    compose = folder / "docker-compose.yml"
+    if fault == "link to itself":
+        compose.unlink()
+        compose.symlink_to(compose.name)
+    elif fault == "include of a loop":
+        (folder / "loop.yml").symlink_to("loop.yml")
+        compose.write_text("include:\n  - loop.yml\nservices:\n  api: {}\n", encoding="utf-8")
+    else:
+        compose.write_text(_BROKEN_COMPOSE[fault], encoding="utf-8")
+
+    assert pki.compose_services(folder) is None
+    why = _refusal(install, folder, "acme")
+    assert why and "cannot be determined" in why
+    result = _issue(install)
+    assert {"core/papaia-lifecycle", "studio/studio-db"} <= set(result.issued)
+    assert any(w.startswith("acme/api: not issued") and "cannot be determined" in w
+               for w in result.warnings)
+
+
+@pytest.mark.parametrize("content", [
+    b"- a\n- b\n",
+    b"just text\n",
+    b"x-note: 2024-13-45\n",
+    f"x-deep: {_NESTED}\n".encode(),
+    b"\xff\xfe\x00",
+], ids=["list", "text", "date", "nesting", "encoding"])
+def test_a_manifest_that_cannot_be_read_as_a_mapping_stays_with_its_add_on(install, content):
+    folder = _install_later(install, "acme", ["api"], _block("api", ["api"]))
+    (folder / "papaia-app.yaml").write_bytes(content)
+    result = _issue(install)
+    assert {"core/papaia-lifecycle", "studio/studio-db"} <= set(result.issued)
+    assert not any(label.startswith("acme/") for label in result.issued)
+    other = _folder(install, ["mcp"], _block("mcp", ["mcp"]))
+    assert _refusal(install, other) is None
+
+
+def test_a_manifest_that_is_no_mapping_is_refused():
+    why = pki.addon_refusal("acme", ["pki"], {})
+    assert why and "is not a mapping" in why
+
+
+@pytest.mark.parametrize("block", [
+    {"services": [], 1: "x", "z": "y"},
+    {"services": [{"name": "api", "uid": 1, "client": True, 1: "x", "z": "y"}]},
+    {"services": [{"name": ["api"], "uid": 1, "client": True}]},
+    {"services": [{"name": {"api": 1}, "uid": 1, "client": True}]},
+    {"services": [{"name": "api", "uid": 1, "server": {"dns": [{"api": 1}]}}]},
+    {"services": [None]},
+], ids=["keys", "entry keys", "list as name", "mapping as name", "mapping in dns", "null"])
+def test_a_malformed_block_of_any_shape_holds_that_add_on_only(install, block):
+    folder = _install_later(install, "acme", ["api"], block)
+    assert _refusal(install, folder, "acme")
+    result = _issue(install)
+    assert {"core/papaia-lifecycle", "studio/studio-db"} <= set(result.issued)
+    assert not any(label.startswith("acme/") for label in result.issued)
+
+
+# ── the newcomer gives way for the other names of its services too ──────────
+
+
+@pytest.mark.parametrize("body", [
+    {"container_name": "studio-db"},
+    {"hostname": "studio-db"},
+    {"networks": {"default": {"aliases": ["studio-db"]}}},
+], ids=["container_name", "hostname", "alias"])
+def test_the_newcomer_gives_way_for_another_name_of_its_service(install, body):
+    folder = _folder(install, ["api"], {"services": []})
+    _write_yaml(folder / "docker-compose.yml", {"services": {"api": body}})
+    why = pki.addon_refusal(
+        "paperless", {"name": "paperless", "pki": {"services": []}}, {}, addon_path=folder,
+        config_dir=install["config"], repo_root=install["repo"], newcomer=True,
+    )
+    assert why and "'studio-db'" in why and "add-on 'studio'" in why
+
+
+@pytest.mark.parametrize("alias", ["papaia-lifecycle", "studio-worker"])
+def test_a_name_of_the_core_or_of_a_client_is_no_conflict_as_an_alias(install, alias):
+    """A relay declares a name of the core to reach it, and the name of a client certificate
+    is none a server is trusted for."""
+    folder = _folder(install, ["api"], {"services": []})
+    _write_yaml(folder / "docker-compose.yml", {"services": {"api": {"hostname": alias}}})
+    assert pki.newcomer_refusal("paperless", folder, install["config"], install["repo"]) is None
+
+
+# ── a certificate that stays in use keeps its names ─────────────────────────
+
+
+def _asking_for_shared(name: str) -> dict:
+    return _block(name, [name, "shared"])
+
+
+def _list_first(install, name: str) -> None:
+    """As an edit or a restore can leave `deployment.yaml`: `name` before the others."""
+    deployment = install["config"] / "deployment.yaml"
+    doc = yaml.safe_load(deployment.read_text())
+    doc["addons"].sort(key=lambda entry: entry["name"] != name)
+    deployment.write_text(yaml.safe_dump(doc))
+
+
+def _entries(install, module: str) -> list[dict]:
+    inventory = pki.read_inventory(install["config"])
+    return [s for s in inventory["services"] if s["module"] == module]
+
+
+@pytest.mark.parametrize("unreadable", ["docker-compose.yml", "papaia-app.yaml"])
+def test_a_holder_with_an_unreadable_file_keeps_its_names(install, unreadable):
+    first = _install_later(install, "first", ["first", "shared"], _asking_for_shared("first"))
+    _issue(install)
+    certificate = pki.pki_dir(install["config"]) / "first" / "first" / "tls.crt"
+    issued = certificate.read_bytes()
+    whole = (first / unreadable).read_text(encoding="utf-8")
+    (first / unreadable).write_text("services: [unterminated\n", encoding="utf-8")
+    _issue(install)
+    second = _install_later(
+        install, "second", ["second", "shared"], _asking_for_shared("second")
+    )
+    _list_first(install, "second")
+    manifest = yaml.safe_load((second / "papaia-app.yaml").read_text())
+    why = pki.addon_refusal(
+        "second", manifest, {}, addon_path=second, config_dir=install["config"],
+        repo_root=install["repo"], newcomer=True,
+    )
+    assert why and "add-on 'first'" in why
+
+    for _ in range(3):
+        result = _issue(install)
+        assert not any(label.startswith("second/") for label in result.issued)
+        assert any(w.startswith("second/second: not issued") and "add-on 'first'" in w
+                   for w in result.warnings)
+        assert certificate.read_bytes() == issued
+        (entry,) = _entries(install, "first")
+        assert entry["state"] == "held" and entry["keep"] is True
+        assert entry["dns"] == ["first", "shared"]
+
+    (first / unreadable).write_text(whole, encoding="utf-8")
+    result = _issue(install)
+    assert not [w for w in result.warnings if w.startswith("first/")]
+    assert certificate.read_bytes() == issued
+
+
+def test_a_certificate_set_aside_holds_no_name(install):
+    _issue(install)
+    _core_takes_studio_db(install)
+    _issue(install)
+    assert not any("keep" in entry for entry in _entries(install, "studio"))
+    (install["addon"] / "docker-compose.yml").write_text(
+        "services: [unterminated\n", encoding="utf-8"
+    )
+    _issue(install)
+    assert not any("keep" in entry for entry in _entries(install, "studio"))

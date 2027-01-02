@@ -160,9 +160,13 @@ An add-on requests certificates for the services of its own compose file: the `n
 entry is a service there. Neither that name nor a `server.dns` name is one that the core
 or another installed add-on holds: a name of the core's PKI requests, of its compose files or
 its catalogue, a name another add-on asks for, or a service of another add-on's compose
-file. A `server.dns` name is also its own: the name of a service of its compose file, a name one of its services
-declares for itself in its compose file (an alias on one of its networks, a `container_name` or a
-`hostname`, `${VAR:-default}` read as the default, read as Compose reads the file) or its own
+file. Nor is it a host name of the installation, the host that `PAPAIA_HOST`, `AUTH_HOST`,
+`NPM_ADMIN_HOST`, `DOMAIN_SERVER`, `LITELLM_PUBLIC_URL`, `AGENTGATEWAY_PUBLIC_URL`,
+`LOCALAI_PUBLIC_URL`, `MANAGER_PUBLIC_URL`, `QDRANT_PUBLIC_URL`, `ME_PUBLIC_URL` or
+`WORK_PUBLIC_URL` of the root `.env` names: what answers there belongs to the platform. A
+`server.dns` name is also its own: the name of a service of its compose file, a name one of
+its services declares for itself in its compose file (an alias on one of its networks, a
+`container_name` or a `hostname`, `${VAR:-default}` read as the default, read as Compose reads the file) or its own
 name, and nothing else. A prefix such as `<add-on>-` is no claim: `foo` cannot take `foo-bar-api`
 unless its compose file gives a service that name, so an add-on `foo-bar` is not refused its own
 later. A declared alias is held like a service name: the later of two add-ons that declare it
@@ -170,8 +174,9 @@ gives way, and an alias that is a name of the core (`model-gateway`, `keycloak`,
 `papaia-audit`, which a relay service may declare to reach the core) stays refused as a name
 for a certificate. Every such name, and the `name` of each entry (the `CN`),
 is one plain label: no dot, so no public suffix, no host below a public domain and no IP
-literal; no wildcard; no upper case and no trailing dot; not all digits (a resolver reads `127`
-as an address); no IDNA or punycode label (`xn--`, or `--` in the third and fourth place). `localhost` and the
+literal; no wildcard; no upper case and no trailing dot; no number, decimal or hexadecimal (a
+resolver reads `127` or `0x7f000001` as an address); no IDNA or punycode label (`xn--`, or `--`
+in the third and fourth place). `localhost` and the
 other names every host has for itself are not an add-on's either, and neither is any name the
 core's compose files give a service: its service name, `container_name`, `hostname` and the
 aliases on its networks (the model gateway's `model-gateway`, for one). The
@@ -188,7 +193,8 @@ Compose reads it, so a service `evil: !reset {}` is no service of the add-on), w
 folder are followed (symbolic links are resolved first, then the place of the file is checked),
 at most 64 files of 1 MiB each and 8 levels deep; a file met twice is read once. `addon install`
 and `addon upgrade` refuse an add-on that asks for certificates when the services cannot be
-determined: a file that does not parse, an `include:` that is not a list or names a missing
+determined: a file that does not parse or cannot be read, an `include:` that is not a list
+or names a missing
 file, a remote one, a path with a variable, a file outside the folder, a FIFO or a device, or a
 file that is too large or too deep. At `start` the certificates the add-on has then stay as they
 are, with a warning.
@@ -197,18 +203,25 @@ are, with a warning.
 block is judged against the compose file of the version, the names taken, and the others'
 requests. An add-on installed or upgraded gives way to the others: it is also refused when a
 service of its compose file has the name of a request of the core or of another installed
-add-on for a *server* certificate, and says which. A service named like a request for a
-client certificate alone is no conflict: the core's own `qdrant-ingest` asks for a client
+add-on for a *server* certificate, or answers to the name of such a request of another add-on
+under an alias, a `container_name` or a `hostname`, and the refusal says which. Such another
+name that is one of the core's is no conflict here, as a relay declares it to reach the core.
+A service named like a request for a client certificate alone is no conflict either: the core's
+own `qdrant-ingest` asks for a client
 certificate, and the catalog add-on of that name, which asks for none, is installed next to
 it. What such an add-on may hold is still its own names only: it cannot ask for a certificate
 under the name of that service, because its `CN` would be the core's.
 
 Only an installed add-on holds names: an active one (`addon remove` keeps the entry, inactive).
-Of two add-ons with a name in common, the one that already has a certificate of the platform CA
-issued for it keeps the name, whatever the order of `deployment.yaml` says, which an edit or a
-restore can change; only where both or neither have one the earlier add-on keeps it, the order
-being that of their first installation (an add-on installed again keeps its place). The later
-one gives way; the holder is not affected and keeps its certificates.
+In the runs that issue certificates (`start`, `addon start`, `pki renew`), of two add-ons with a
+name in common the one that already has a certificate of the platform CA issued for it keeps
+the name, whatever the order of `deployment.yaml` says, which an edit or a restore can change;
+only where both or neither have one the earlier add-on keeps it, the order being that of their
+first installation (an add-on installed again keeps its place). The later one gives way; the
+holder is not affected and keeps its certificates. `addon install`, `addon upgrade` and `addon
+rollback` do not weigh who came first: the add-on they act on gives way to every other installed
+add-on. An add-on that holds certificates can therefore be refused an upgrade or a rollback over
+a name an add-on installed after it declares; its certificates are not touched by that.
 
 Two limits are known. A certificate that has expired still counts as issued when two add-ons
 claim a name, so its add-on keeps the name until the request is dropped or `papaia-ctl pki
@@ -216,25 +229,28 @@ purge` removes it. And a file of the operator at a path the core generates (an o
 like a generated one) is overwritten by the next render, as it always was.
 
 `addon rollback` applies the rule of the install to the version it goes back to, before anything
-changes: a version that asks for a name another add-on holds is refused, with the holder named.
+changes: a version the install would refuse over a name is refused, with the holder named.
 The way back of an upgrade that failed (`--automatic`) is not refused, as it must not leave the
 add-on half upgraded: it goes back, a warning names the holder, and the next run that issues
 certificates holds back the add-on's request for that name while the other keeps it.
 
-A name can still come in afterwards, for example with an update of the core. Whatever is
+A name can still come in afterwards, for example with an update of the core or a changed
+setting of the installation. Whatever is
 then wrong with one add-on's request stays with that add-on: the run that issues
 certificates (`start`, `addon start`, `pki renew`) leaves out that add-on alone, a warning
 names each of its requests (`<add-on>/<service>: not issued: ...`, with who holds the name),
 and the core's own requests and every other add-on's go on. This covers a name the core or an
-earlier add-on holds, a service the compose file lacks, a block that is malformed and a
-manifest that cannot be read. What the PKI wrote for that add-on earlier is not left in
+earlier add-on holds, a host name of the installation, a service the compose file lacks, a
+block that is malformed and a manifest that cannot be read or is no mapping. What the PKI wrote
+for that add-on earlier is not left in
 use: its `tls` and `client` keys and certificates are renamed in their directory to
 `tls.key.held`, `tls.crt.held` and the like, which no service reads, with owner and mode as
 they were; the CA's files are never touched and a later run does the same again without
 effect. A manifest that cannot be read, or a compose file whose services cannot be
 determined (a file edited after the install), sets nothing aside: the certificates the
-add-on has stay as they are and are not renewed, and the warning says so. The inventory lists
-the request with the state `held` and the reason, `papaia-ctl pki status` names it as needing
+add-on has stay as they are and are not renewed, and the warning says so; the names they were
+issued for stay that add-on's meanwhile (the inventory marks such a request `keep`). The
+inventory lists the request with the state `held` and the reason, `papaia-ctl pki status` names it as needing
 a look, and `doctor certs` shows the certificate set aside, with the days it is still valid,
 as a warning. A running service keeps the key it has already loaded until it restarts. As
 after a renewal, a service reads its files again when it watches `generation` or at its next
@@ -243,7 +259,8 @@ module CA changed); restart the service of the add-on to end its use at once. On
 request is in order again, the next run issues fresh files and removes the `.held` ones;
 `papaia-ctl pki purge` takes every certificate of the installation. Under the `kritis`
 security profile two faults still stop the run with an error: an add-on without any request,
-and a request for a name the core itself holds. Under `PAPAIA_PKI_MODE=external` the
+and a request for a name the core itself holds (a host name of the installation holds that
+add-on back only). Under `PAPAIA_PKI_MODE=external` the
 operator's certificates are not moved.
 
 ## What a service gets

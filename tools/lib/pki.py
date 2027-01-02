@@ -50,6 +50,7 @@ from collections.abc import Callable, Collection, Mapping
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from urllib.parse import urlsplit
 
 import yaml
 
@@ -94,8 +95,9 @@ MAX_UID = 2**31 - 1
 LOCK_WAIT_SECONDS = 120.0
 
 _LABEL = r"[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?"
-_LABEL_RE = re.compile(rf"^{_LABEL}$")
-_DNS_RE = re.compile(rf"^(?=.{{1,253}}$){_LABEL}(\.{_LABEL})*$")
+# A name is matched to the very end of the string.
+_LABEL_RE = re.compile(rf"^{_LABEL}\Z")
+_DNS_RE = re.compile(rf"^(?=.{{1,253}}\Z){_LABEL}(\.{_LABEL})*\Z")
 _PEM_RE = re.compile(
     r"-----BEGIN CERTIFICATE-----\s+[A-Za-z0-9+/=\s]+?-----END CERTIFICATE-----"
 )
@@ -215,9 +217,9 @@ def _company_path(config_dir: Path) -> Path:
 
 
 def _unknown(where: str, entry: dict, allowed: set[str]) -> None:
-    unknown = sorted(set(entry) - allowed)
+    unknown = sorted(map(str, set(entry) - allowed))  # keys of YAML need not be text
     if unknown:
-        raise PkiError(f"{where} has unknown keys: {', '.join(map(str, unknown))}")
+        raise PkiError(f"{where} has unknown keys: {', '.join(unknown)}")
 
 
 def _client_wanted(value: object, where: str, addon: bool, profiles: set[str] | None) -> bool:
@@ -243,21 +245,55 @@ def _client_wanted(value: object, where: str, addon: bool, profiles: set[str] | 
 
 # Single labels every host knows for itself: no add-on holds a certificate for one.
 _SPECIAL_LABELS = frozenset({"localhost", "ip6-localhost", "ip6-loopback", "broadcasthost"})
+# A label a resolver reads as a number, and so as an address: decimal or `0x`.
+_NUMBER_RE = re.compile(r"[0-9]+|0x[0-9a-f]*")
 
 
 def _plain_label(value: object) -> bool:
     """Whether `value` is one DNS label that cannot be part of a public name or an address: no
     dot (so no public suffix and no IP literal), no wildcard, no upper case, no trailing dot
-    (all of them fail `_LABEL_RE`), not all digits (`127` is an address for a resolver) and not
-    an IDNA or punycode label (`xn--`, or `--` in its third and fourth place), not a name every
-    host has for itself (`localhost`)."""
+    (all of them fail `_LABEL_RE`), no number (`127` or `0x7f000001` is an address for a
+    resolver) and not an IDNA or punycode label (`xn--`, or `--` in its third and fourth
+    place), not a name every host has for itself (`localhost`)."""
     return (
         isinstance(value, str)
         and _LABEL_RE.match(value) is not None
-        and not value.isdigit()
+        and not _NUMBER_RE.fullmatch(value)
         and value[2:4] != "--"
         and value not in _SPECIAL_LABELS
     )
+
+
+# The holder of the host names of the installation, and the settings of the root `.env` that
+# name one: what answers there is the platform's, so no add-on holds a certificate for it.
+_INSTALLATION = "the installation"
+_HOST_SETTINGS = (
+    "PAPAIA_HOST",
+    "AUTH_HOST",
+    "NPM_ADMIN_HOST",
+    "DOMAIN_SERVER",
+    "LITELLM_PUBLIC_URL",
+    "AGENTGATEWAY_PUBLIC_URL",
+    "LOCALAI_PUBLIC_URL",
+    "MANAGER_PUBLIC_URL",
+    "QDRANT_PUBLIC_URL",
+    "ME_PUBLIC_URL",
+    "WORK_PUBLIC_URL",
+)
+
+
+def _host_names(root_env: Mapping) -> set[str]:
+    """The host names `_HOST_SETTINGS` give, each a URL or a bare host."""
+    found = set()
+    for key in _HOST_SETTINGS:
+        value = str(root_env.get(key) or "").strip()
+        try:
+            host = urlsplit(value if "//" in value else f"//{value}").hostname
+        except ValueError:
+            continue  # a value that is no URL names no host; `doctor` reports on settings
+        if host:
+            found.add(host)
+    return found
 
 
 def _own_name(value: str, module: str, services: set[object]) -> bool:
@@ -307,7 +343,8 @@ def parse_request(
         raise PkiError(f"{source}: `pki.services` must be a list of at most {MAX_SERVICES}")
     own_services = (
         set(compose) if compose is not None
-        else {e.get("name") for e in services if isinstance(e, dict)}
+        else {e["name"] for e in services
+              if isinstance(e, dict) and isinstance(e.get("name"), str)}
     )
     held = (
         taken if isinstance(taken, Mapping)
@@ -327,14 +364,18 @@ def parse_request(
         if addon and judge_names and not _plain_label(name):
             raise PkiError(
                 f"{where}.name '{name}' cannot be the name of a certificate of the platform CA: "
-                "a service name is one plain label, not all digits, no `xn--`"
+                "a service name is one plain label, not a number, no `xn--`"
             )
         if addon and judge_names and compose is not None and name not in own_services:
             raise PkiError(f"{where}.name '{name}' is no service of the add-on's compose file")
         if addon and judge_names and name in held:
+            what = (
+                f"a host name of {_INSTALLATION}" if held[name] == _INSTALLATION
+                else f"the name of a service of {held[name]}"
+            )
             raise PkiError(
-                f"{where}.name '{name}' is the name of a service of {held[name]}; an add-on "
-                "holds certificates for its own names only"
+                f"{where}.name '{name}' is {what}; an add-on holds certificates for its own "
+                "names only"
             )
         uid = entry.get("uid")
         if uid is not None and (
@@ -370,7 +411,7 @@ def parse_request(
                     raise PkiError(
                         f"{where}.server.dns: {value!r} is not a name of add-on '{module}'; an "
                         "add-on asks for the names of the services of its compose file, its "
-                        "own name, each one plain label (no dot, no wildcard, no digits only, "
+                        "own name, each one plain label (no dot, no wildcard, no number, "
                         "no punycode), none of them a "
                         f"name the core or another module holds (docs/pki.md){whose}"
                     )
@@ -415,6 +456,7 @@ def request_context(
     config_dir: Path | None,
     repo_root: Path | None,
     by_precedence: bool = False,
+    root_env: Mapping | None = None,
 ) -> dict:
     """The `compose` and `taken` arguments of `parse_request` for add-on `name`: what its
     compose file declares and what the core and the other modules hold. Empty where the
@@ -432,7 +474,9 @@ def request_context(
         found["compose"] = services
         found["aliases"] = aliases
     if config_dir is not None and repo_root is not None:
-        found["taken"] = taken_names(config_dir, repo_root, name, by_precedence=by_precedence)
+        found["taken"] = taken_names(
+            config_dir, repo_root, name, by_precedence=by_precedence, root_env=root_env
+        )
     return found
 
 
@@ -456,8 +500,6 @@ def _compose_names(addon_path: Path) -> tuple[set[str], set[str], str]:
     services: set[str] = set()
     found_aliases: set[str] = set()
     seen: set[Path] = set()
-
-    top = addon_path.resolve()
 
     def read(path: Path, depth: int) -> str:
         real = path.resolve()  # symbolic links followed: what counts is where the file is
@@ -507,7 +549,13 @@ def _compose_names(addon_path: Path) -> tuple[set[str], set[str], str]:
                     return problem
         return ""
 
-    problem = read(addon_path / "docker-compose.yml", 0)
+    try:
+        top = addon_path.resolve()
+        problem = read(addon_path / "docker-compose.yml", 0)
+    except (OSError, RuntimeError, ValueError, TypeError) as exc:
+        # Whatever the file system or the parser makes of the files of one add-on stays
+        # with it.
+        problem = f"docker-compose.yml cannot be read ({type(exc).__name__})"
     return (set(), set(), problem) if problem else (services, found_aliases, "")
 
 
@@ -552,17 +600,43 @@ def _installed(
     return found
 
 
+def _counts(entry: dict) -> bool:
+    """Whether the certificates of an inventory entry are in use: issued, or held back with
+    the files left where they are (`keep`)."""
+    return entry.get("state") != "held" or bool(entry.get("keep"))
+
+
+def _in_use(config_dir: Path) -> list[dict]:
+    """The entries of the inventory whose certificates are in use (`_counts`)."""
+    return [
+        entry for entry in (read_inventory(config_dir) or {}).get("services") or []
+        if isinstance(entry, dict) and _counts(entry)
+    ]
+
+
 def _issued(config_dir: Path) -> dict[str, set[str]]:
-    """Module -> the names it has a certificate issued for, from the PKI's own record (the
-    inventory): the names of its requests and their DNS names, those held back left out."""
+    """Module -> the names it has a certificate in use for, from the PKI's own record (the
+    inventory): the names of its requests and their DNS names."""
     found: dict[str, set[str]] = {}
-    for service in (read_inventory(config_dir) or {}).get("services") or []:
-        if not isinstance(service, dict) or service.get("state") == "held":
-            continue
+    for service in _in_use(config_dir):
         names = found.setdefault(str(service.get("module")), set())
         names.add(str(service.get("name")))
         names.update(str(n) for n in service.get("dns") or [])
     return found
+
+
+def _manifest(folder: Path) -> tuple[dict | None, str | None]:
+    """The manifest of an add-on (`deployment.load_addon_manifest`), or (None, why) for any
+    file that cannot be read as a mapping: what is wrong with one add-on's file must not
+    stop the certificates of the others."""
+    path = folder / "papaia-app.yaml"
+    try:
+        manifest, reason = deployment.load_addon_manifest(folder)
+    except (OSError, RecursionError, TypeError, ValueError) as exc:
+        return None, f"{path} cannot be read ({type(exc).__name__})."
+    if manifest is not None and not isinstance(manifest, dict):
+        return None, f"{path} is not a mapping."
+    return manifest, reason
 
 
 def _yielding(
@@ -606,10 +680,26 @@ def holders(
             found.setdefault(name, "the core")
     gives_way = _yielding(config_dir, exclude, by_precedence)
     for other, folder, earlier in _installed(config_dir, repo_root, exclude):
-        manifest, _ = deployment.load_addon_manifest(folder)
-        for name in sorted(_requested_names((manifest or {}).get("pki"), server_only)):
+        manifest, _ = _manifest(folder)
+        if manifest is None:
+            # Nothing says what it asks for now: what it has certificates for stays its own.
+            requested = _recorded_names(config_dir, other, server_only)
+        else:
+            requested = _requested_names(manifest.get("pki"), server_only)
+        for name in sorted(requested):
             if gives_way(other, earlier, name):
                 found.setdefault(name, f"add-on '{other}'")
+    return found
+
+
+def _recorded_names(config_dir: Path, module: str, server_only: bool) -> set[str]:
+    """The names of the certificates of `module` that are in use, as `_requested_names`
+    gives those of a block."""
+    found: set[str] = set()
+    for entry in _in_use(config_dir):
+        dns = entry.get("dns") or []
+        if entry.get("module") == module and (dns or not server_only):
+            found |= {str(entry.get("name")), *map(str, dns)}
     return found
 
 
@@ -660,12 +750,17 @@ def _service_aliases(body: object) -> set[str]:
 
 
 def taken_names(
-    config_dir: Path, repo_root: Path, exclude: str = "", by_precedence: bool = False
+    config_dir: Path,
+    repo_root: Path,
+    exclude: str = "",
+    by_precedence: bool = False,
+    root_env: Mapping | None = None,
 ) -> dict[str, str]:
     """The service and DNS names an add-on must not hold a certificate for, each with its
     holder: the names the core holds (its catalogue, its compose files, its PKI requests),
-    the names another add-on holds a request for (`holders`) and the services of its compose
-    file (`_compose_names`, aliases included). Only the add-ons `_installed` hold names;
+    the host names of the installation (`_host_names` of `root_env`), the names another
+    add-on holds a request for (`holders`) and the services of its compose file
+    (`_compose_names`, aliases included). Only the add-ons `_installed` hold names;
     `exclude` is the add-on itself. With `by_precedence` (a run that issues, not an install)
     of two add-ons with a name in common the one with a certificate issued for it keeps the
     name, or else the earlier one: the other gives way and the holder is not affected.
@@ -673,6 +768,8 @@ def taken_names(
     already trusts for another server, and a client certificate's name (`CN`) is that of one
     service only."""
     names = dict.fromkeys(core_names(repo_root), "the core")
+    for name in sorted(_host_names(root_env or {})):
+        names.setdefault(name, _INSTALLATION)
     for name, who in holders(config_dir, repo_root, exclude, by_precedence=by_precedence).items():
         names.setdefault(name, who)
     gives_way = _yielding(config_dir, exclude, by_precedence)
@@ -686,12 +783,14 @@ def taken_names(
 def newcomer_refusal(
     name: str, addon_path: Path, config_dir: Path, repo_root: Path
 ) -> str | None:
-    """Why a service of the add-on being installed or upgraded cannot be: its name is one
-    the core or another installed add-on holds a server certificate request for. The newcomer
-    gives way, so an add-on that holds a certificate is never refused because of a later one.
-    A service named like a request for a client certificate alone is no conflict: the name
-    of a client is not one a server is trusted for. What the add-on may ask for under such a
-    name is a separate rule (`parse_request`: none of the names taken)."""
+    """Why a service of the add-on being installed, upgraded or rolled back cannot be: a name
+    it answers to is one the core or another installed add-on holds a server certificate
+    request for. The add-on asking is the newcomer and gives way, whichever was installed
+    first. A service named like a request for a client certificate alone is no conflict: the
+    name of a client is not one a server is trusted for. Nor is another name of a service
+    (alias, `container_name`, `hostname`) that is one of the core's: a relay declares such a
+    name to reach the core. What the add-on may ask for under these names is a separate rule
+    (`parse_request`: none of the names taken)."""
     held = holders(config_dir, repo_root, name, server_only=True)
     for service in sorted(compose_services(addon_path) or ()):
         if service in held:
@@ -699,6 +798,14 @@ def newcomer_refusal(
                 f"service '{service}' of add-on '{name}' has the name of a server certificate "
                 f"request of {held[service]}; an add-on installed or upgraded later gives way, "
                 f"so rename the service (docs/pki.md)"
+            )
+    for alias in sorted(compose_aliases(addon_path)):
+        if alias in held and held[alias] != "the core":
+            return (
+                f"a service of add-on '{name}' answers to '{alias}' (alias, container_name or "
+                f"hostname), the name of a server certificate request of {held[alias]}; an "
+                f"add-on installed or upgraded later gives way, so change that name "
+                f"(docs/pki.md)"
             )
     return None
 
@@ -754,13 +861,18 @@ def addon_refusal(
     and the other modules hold. A `newcomer` (install, upgrade) also gives way to the
     certificate requests of the others, and to every other add-on whichever was installed
     first."""
+    if not isinstance(manifest, dict):
+        return f"{name}/papaia-app.yaml is not a mapping"
     try:
         profile = security_profile.load(root_env)
         block = manifest.get("pki")
         parse_request(
             block, name, f"{name}/papaia-app.yaml", addon=True,
             **(
-                request_context(name, addon_path, config_dir, repo_root, by_precedence=not newcomer)
+                request_context(
+                    name, addon_path, config_dir, repo_root,
+                    by_precedence=not newcomer, root_env=root_env,
+                )
                 if block else {}
             ),
         )
@@ -808,7 +920,7 @@ def _addon_requests(
     a request and for a name the core itself holds."""
     name = str(entry.get("name") or "")
     path = deployment.resolve_addon_path(entry, repo_root)
-    manifest, reason = deployment.load_addon_manifest(path)
+    manifest, reason = _manifest(path)
     if manifest is None:
         # Nothing says what it asks for: what it has stays as it is.
         return [
@@ -826,7 +938,9 @@ def _addon_requests(
     try:
         return parse_request(
             block, name, f"{name}/papaia-app.yaml", addon=True,
-            **request_context(name, path, config_dir, repo_root, by_precedence=True),
+            **request_context(
+                name, path, config_dir, repo_root, by_precedence=True, root_env=root_env
+            ),
         )
     except ComposeUnknown as exc:
         # The names cannot be judged: what the add-on has stays where it is, nothing is
@@ -2017,14 +2131,25 @@ def _write_inventory(root: Path, requests: list[ServiceRequest], pems: list,
             "client": request.client, "state": "held", "reason": request.hold,
         }
         # The certificate set aside is still valid until it ends: the inventory says when.
+        absent = True  # no certificate is where a service reads it
         for kind, key in (("tls", "server_not_after"), ("client", "client_not_after")):
             for cert in (directory / f"{kind}.crt", directory / f"{kind}.crt{HELD_SUFFIX}"):
                 try:
                     if cert.is_file():
+                        absent = absent and cert.name.endswith(HELD_SUFFIX)
                         entry[key] = _iso(_not_after(cert.read_text(encoding="utf-8")))
                         break
-                except (PermissionError, PkiError):
+                except PermissionError:
+                    absent = False  # cannot be looked at: not known to be gone
+                except PkiError:
                     continue
+        # Held with the files left in place: the names they were issued for stay this
+        # add-on's (`_in_use`), as the run before recorded them, not as the block reads now.
+        before = known.get((request.module, request.name))
+        if request.keep and not absent and before is not None and _counts(before):
+            entry.update(
+                dns=list(before.get("dns") or []), client=bool(before.get("client")), keep=True
+            )
         services.append(entry)
     inventory = {
         "format": FORMAT,
