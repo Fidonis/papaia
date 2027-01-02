@@ -573,6 +573,10 @@ it. `papaia-ctl realm sync` sets this (`internationalizationEnabled`, `supported
 admin console under "Realm settings", "Localization" stays: other languages, another default, and
 the switch turned off again, because Keycloak keeps the list of languages then.
 
+What else can change with it: e-mails Keycloak sends to a person may come in German, too. A
+language a person chooses may be stored at her account (attribute `locale`). It can then stand as
+`locale` in her tokens, and a module that reads it changes its language.
+
 With an external identity provider (`AUTH_PROVIDER=external_oidc`) the core changes nothing
 there. Set it in that provider; in a Keycloak: "Realm settings", "Localization",
 "Internationalization" on, supported locales German and English, and your default.

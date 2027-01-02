@@ -170,18 +170,21 @@ def check_manifest(manifest: dict, name: str) -> None:
 
 
 # Keycloak's own texts of the scopes every such client has, in words a person understands.
-# The keys are Keycloak's, so they hold for every client of the realm that asks for consent.
+# The keys are Keycloak's, so they hold for every client of the realm that asks for consent:
+# each line has to be true on its own, without the sentence of an add-on above it.
+# Whoever changes these words later has to list the former ones here and replace them in the
+# sync: it keeps any text it finds, so it takes an old word of ours for an operator's.
 SCOPE_TEXTS = {
     "de": {
-        "offlineAccessScopeConsentText": "Das gilt auch, wenn Sie nicht angemeldet sind.",
+        "offlineAccessScopeConsentText": "Zugriff auch dann, wenn Sie nicht angemeldet sind",
         "emailScopeConsentText": "Ihre E-Mail-Adresse",
-        "profileScopeConsentText": "Ihr Name",
+        "profileScopeConsentText": "Ihr Name und weitere Angaben aus Ihrem Profil",
         "rolesScopeConsentText": "Ihre Rollen in papaia",
     },
     "en": {
-        "offlineAccessScopeConsentText": "This also applies while you are not signed in.",
+        "offlineAccessScopeConsentText": "Access also while you are not signed in",
         "emailScopeConsentText": "Your email address",
-        "profileScopeConsentText": "Your name",
+        "profileScopeConsentText": "Your name and other details of your profile",
         "rolesScopeConsentText": "Your roles in papaia",
     },
 }
