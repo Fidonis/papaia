@@ -118,5 +118,9 @@
 #   34  `client_keys` for the tool server clients `mcp-paperless` and `mcp-espocrm`: with an
 #      approved pairing to `papaia-prefs` the tool server exchanges a token it received for one
 #      that reads the person's preferences (ADR 0046, docs/architecture.md)
-current=34
+#   35  `delegation_consent`: the person is asked for consent at the identity provider
+#      when she gives the add-on a delegation, with a sentence of the add-on in German
+#      and English; the holder's client requires consent and may ask for the scope
+#      `<module>:delegation.consent` (docs/architecture.md)
+current=35
 min=1

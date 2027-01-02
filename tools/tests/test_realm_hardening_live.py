@@ -403,3 +403,17 @@ def test_the_admin_of_a_new_installation_has_only_its_generated_forced_password(
         )
     finally:
         _admin("DELETE", "/papaia-a3")
+
+
+def test_the_languages_an_operator_turned_off_stay_off(realm):
+    """Keycloak keeps the list of languages when the switch goes off, as the admin console
+    sends it; by that the sync tells this realm from one in which nobody set any."""
+    api, _ = realm
+    plan = _plan()
+    rs.reconcile(api.call, plan, apply=True)
+    settings = _admin("GET", "/papaia")
+    assert settings["internationalizationEnabled"] is True
+    assert sorted(settings["supportedLocales"]) == ["de", "en"]
+    _admin("PUT", "/papaia", dict(settings, internationalizationEnabled=False))
+    assert rs.reconcile(api.call, plan, apply=True) == []
+    assert _admin("GET", "/papaia")["internationalizationEnabled"] is False

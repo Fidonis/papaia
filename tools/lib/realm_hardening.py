@@ -46,6 +46,10 @@ client without an address loses one the core set on the stack network
 (`sign_out_owned`), so a profile turned off leaves no call to a missing service; the
 attribute is emptied, which Keycloak reads as no address.
 
+Languages (`missing_languages`): a realm whose languages nobody set offers German and
+English on its pages, in the language of the browser and in English for any other. What an
+operator set stays, also the switch turned off again.
+
 Client policy `papaia-hardening`: for every client with `papaia.managed=true`, PKCE is
 enforced and the password grant and the implicit flow are rejected, whatever a client's
 own switches say. Keycloak refuses any update of such a client whose PKCE method is not
@@ -659,10 +663,25 @@ def same(have: dict | None, want: dict) -> bool:
 # ─────────────────────────────────────────────────────────────────────────
 
 
+LANGUAGES = {
+    "internationalizationEnabled": True,
+    "supportedLocales": ["de", "en"],
+    "defaultLocale": "en",
+}
+
+
+def missing_languages(realm: dict) -> dict:
+    """The languages of the realm's pages where nobody set any, else nothing. Keycloak keeps
+    the list and the default when the switch is turned off, so a realm in which an operator
+    turned it off is told from a new one."""
+    return {} if any(realm.get(key) for key in LANGUAGES) else dict(LANGUAGES)
+
+
 def apply_to_realm(realm: dict, hardening: Hardening) -> None:
     """Bake the target into a realm representation (the rendered realm-import file).
     HardeningError when an account of it would have a fixed password."""
     realm.update(hardening.settings.realm())
+    realm.update(missing_languages(realm))
     for client in realm.get("clients") or []:
         body, _ = harden_client(client, hardening)
         client.update(body)

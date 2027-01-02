@@ -31,12 +31,37 @@ based on merged pull requests; this file mirrors the published releases.
 
 ### Added
 
+- **The sign-in pages speak German and English.** All sign-in pages follow the browser's
+  language, German and English, default English, only where the operator has not set it. They were
+  English for everybody. This is a change for the whole platform: it concerns every page of the
+  bundled identity provider, which also shows a menu to change the language, and an existing
+  installation gets it with the next `papaia-ctl realm sync`. Languages an operator set in the
+  realm stay, also when they are turned off again. An external identity provider is not changed
+  (`docs/configuration.md`, "Languages of the sign-in pages").
+- **Consent of the person when an add-on gets a delegation** (manifest key `delegation_consent`,
+  add-on contract generation 35). An add-on that holds delegations can have the identity provider
+  ask the person, after the sign-in and with a sentence of the add-on in German and English. The
+  realm sync switches "Consent required" on at the client that holds them and gives it the scope
+  `<module>:delegation.consent`. The scope in the token answer shows that the client is set up to
+  ask. Whether the page appeared this time depends on `prompt=consent` in the request, which the
+  add-on has to protect itself (`docs/architecture.md`, "Delegation consent"). An add-on that
+  already holds delegations loses them when it begins to declare the key: its persons give them
+  again. Without the key nothing changes.
+- **The consent page names the add-on, not its client id.** Where an add-on asks for consent
+  (`delegation_consent`), the page shows the title of its area in Mein Bereich
+  (`personal_settings.title`) in the language of the page. A name an operator gave the client stays.
 - **Exact egress hosts set by the operator** (add-on contract generation 33). An add-on that
   declares a frame under `networks.egress.operator_hosts` (`*.example.org`) gets the exact hosts
   the operator lists for it in `security/egress-operator-hosts.yaml`, on port 443, for hosts
   that depend on the installation such as a tenant name. An add-on without a frame gets none and
   a host outside the frame stops the render; a protected host is left off the list with a warning
   (`docs/egress.md`, "Operator hosts", ADR 0054).
+- **The consent page lists the other scopes in plain words**, below the sentence of the add-on and
+  in a fixed order: "Access also while you are not signed in" in place of "Offline Access", "Your
+  email address", "Your name and other details of your profile" and "Your roles in papaia". No line
+  that Keycloak shows is left out. The words apply to every client of the realm that asks for
+  consent, while an add-on declares `delegation_consent`. A text or an order an operator set in the
+  realm stays.
 - **The connection registry as a source of the egress proxy** (profile `connect`, ADR 0055):
   the source `papaia-connect` has an empty allow list, and exactly `login.microsoftonline.com:443`
   while the switch `CONNECT_M365_PERSONS=direct` (read only by `papaia-ctl`) is set in

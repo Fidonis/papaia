@@ -192,7 +192,7 @@ _SURFACE_CHANGED = (
 # received token for one that reads preferences (ADR 0046). The realm sync of a core below 34
 # refuses the whole run over such a declaration, so the add-on declares addon_api 34 and no
 # older generation, and the gate refuses it there.
-ADDON_API_WINDOW = (1, 34)
+ADDON_API_WINDOW = (1, 35)
 
 # The binding meaning of every generation the core serves. Changing a line here is a
 # contract change, not a wording fix.
@@ -339,6 +339,12 @@ ADDON_API_GENERATIONS = {
         " approved pairing to `papaia-prefs` the tool server exchanges a token it received for"
         " one that reads the person's preferences (ADR 0046, docs/architecture.md)"
     ),
+    35: (
+        "`delegation_consent`: the person is asked for consent at the identity provider"
+        " when she gives the add-on a delegation, with a sentence of the add-on in German"
+        " and English; the holder's client requires consent and may ask for the scope"
+        " `<module>:delegation.consent` (docs/architecture.md)"
+    ),
 }
 
 # Manifest keys whose use requires a core of at least this generation.
@@ -368,6 +374,7 @@ GENERATION_FEATURES = {
     "networks.audit": 29,
     "networks.model-gateway": 32,
     "networks.egress.operator_hosts": 33,
+    "delegation_consent": 35,
 }
 
 # The core services an add-on may put on one of its isolated networks (addon_api 16).
@@ -575,6 +582,7 @@ MANIFEST_KEYS = [
     # Additive: the clients that may ask for the scope of the add-on's approvals
     # (lib/decision_clients.py). An older core ignores the key, so no ADDON_API bump.
     "decision_clients",
+    "delegation_consent",
     # Since addon_api 27: the services that read the signed revocation list (ADR 0043).
     "revocations",
     # Since addon_api 28: the fields of the persons of the module it lists (docs/people.md).
@@ -693,7 +701,7 @@ def test_manifest_keys_are_declared():
     # No mechanical source for "keys the code reads" exists; this list is
     # the reviewed declaration. Touching manifest handling means touching
     # this file -- which is exactly the reminder it is here to produce.
-    assert len(MANIFEST_KEYS) == 36, _SURFACE_CHANGED
+    assert len(MANIFEST_KEYS) == 37, _SURFACE_CHANGED
 
 
 def test_every_manifest_key_of_the_contract_is_known_to_the_gate():
