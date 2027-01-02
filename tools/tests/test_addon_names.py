@@ -14,7 +14,7 @@ from pathlib import Path
 import pytest
 import yaml
 
-from lib import addon_azp, addon_names, cli, cli_addon, client_bounds, envtree
+from lib import addon_azp, addon_names, cli, cli_addon, client_bounds, common, envtree
 from lib import keycloak_role_sync as kcs
 from lib import name_layers as nl
 from lib import realm_sync as rs
@@ -1022,3 +1022,20 @@ def test_a_run_that_is_continued_is_told_the_confirmations_again(tmp_path):
         tmp_path,
     )
     assert out.count("--accept-names=acme=sha256:ab") == 1
+
+
+def test_a_loop_of_links_is_found_whatever_the_python(tmp_path):
+    """`Path.resolve()` raised for a loop up to Python 3.12 and does not from 3.13 on."""
+    (tmp_path / "loop").symlink_to(tmp_path / "loop")
+    (tmp_path / "a").symlink_to(tmp_path / "b")
+    (tmp_path / "b").symlink_to(tmp_path / "a")
+    for path in (tmp_path / "loop", tmp_path / "a" / "x", tmp_path / "loop" / "below"):
+        with pytest.raises(OSError):
+            common.resolve_no_loop(path)
+    # What is not there is no loop, and a link that leads somewhere resolves.
+    assert common.resolve_no_loop(tmp_path / "nothing" / "here") == (
+        tmp_path.resolve() / "nothing" / "here"
+    )
+    (tmp_path / "real").mkdir()
+    (tmp_path / "ok").symlink_to(tmp_path / "real")
+    assert common.resolve_no_loop(tmp_path / "ok") == (tmp_path / "real").resolve()

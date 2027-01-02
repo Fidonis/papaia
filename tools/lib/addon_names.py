@@ -252,7 +252,7 @@ def _unhashed_references(
     """The files the manifest and the Compose file name that the content hash leaves out."""
 
     def place(written: str) -> tuple[Path, str | None]:
-        target = (root / written).resolve()
+        target = common.resolve_no_loop(root / written)
         inside = target == root or root in target.parents
         return target, target.relative_to(root).as_posix() if inside else None
 
@@ -304,8 +304,8 @@ def uncovered(
 
     def left_out(path: str) -> bool:
         try:
-            target = (root / path).resolve()
-        except (OSError, RuntimeError, ValueError):  # RuntimeError: a loop of links
+            target = common.resolve_no_loop(root / path)
+        except (OSError, RuntimeError, ValueError):  # OSError: a loop of links
             return True
         if target == root:
             return False

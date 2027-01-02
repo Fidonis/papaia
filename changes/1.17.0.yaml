@@ -43,3 +43,21 @@ entries:
       journal, and `papaia-ctl start` applies it again after a restore. An erasure run before this
       release is in no journal: after restoring a restore point from before it, erase that person
       again.
+  - id: core.addon-certificate-names
+    kind: info
+    title: An add-on asks for certificates of the platform PKI for its own names only
+    explanation: >
+      An add-on may ask for certificates only for the services of its own compose file, each one
+      plain label (no dot, wildcard or punycode), and for no name the core or an earlier add-on
+      holds. `addon install` and `addon upgrade` refuse a
+      request that breaks this before anything changes, and an add-on whose compose file cannot be
+      read is refused too. If a name comes in later, the run that issues certificates leaves out
+      that add-on alone and names it in a warning: its certificate and key are renamed in their
+      directory to `tls.key.held` and the like, and it is issued afresh once the request is in
+      order; where the compose file cannot be read, its certificates stay as they are and are not
+      renewed. The core's own certificates and those of other add-ons are never held back by it. Of two
+      add-ons with a name in common the one that has a certificate for it keeps it, whatever the
+      order of `deployment.yaml`; `addon rollback` is refused for a version whose names another
+      add-on holds.
+      Under the kritis security profile an add-on without a request, or one that asks for a name
+      of the core, still stops the run.

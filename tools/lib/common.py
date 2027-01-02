@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import base64
 import contextlib
+import errno
 import os
 import secrets
 import shutil
@@ -299,6 +300,23 @@ def in_container() -> bool:
     and `doctor` in its own: there `localhost` is the container and the host's driver
     tools, device nodes and `timedatectl` are not visible."""
     return Path("/.dockerenv").exists() or Path("/run/.containerenv").exists()
+
+
+def resolve_no_loop(path: Path) -> Path:
+    """`path.resolve()`, and an OSError (ELOOP) where a loop of symbolic links lies on the way.
+    `Path.resolve()` raised a RuntimeError for a loop up to Python 3.12 and leaves it as it is
+    from 3.13 on; a check that depends on the refusal must not depend on the version."""
+    try:
+        resolved = Path(path).resolve()
+    except RuntimeError as exc:  # Python up to 3.12
+        raise OSError(errno.ELOOP, "too many levels of symbolic links", str(path)) from exc
+    try:
+        os.path.realpath(path, strict=True)
+    except OSError as exc:
+        if exc.errno == errno.ELOOP:
+            raise
+        # A missing file is no loop: `resolve()` does not need it to exist.
+    return resolved
 
 
 def atomic_write_private(path: Path, content: str) -> None:

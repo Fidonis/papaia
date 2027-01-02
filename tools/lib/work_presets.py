@@ -154,7 +154,7 @@ def _inside(addon_path: Path, reference: object) -> Path:
         raise _Invalid("'file' must be a path relative to the add-on directory")
     try:
         root = addon_path.resolve()
-        path = (root / reference).resolve()
+        path = common.resolve_no_loop(root / reference)
         if not path.is_relative_to(root):
             raise _Invalid(f"'file' leaves the add-on directory: {reference}")
         if not path.is_file():

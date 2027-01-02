@@ -143,9 +143,28 @@ _ComposeLoader.add_multi_constructor("!reset", _compose_tag)
 _ComposeLoader.add_multi_constructor("!override", _compose_tag)
 
 
-def compose_document(path: Path) -> object:
-    """A Compose file, its merge tags read as plain values; {} for an empty one."""
-    return yaml.load(path.read_text(encoding="utf-8"), Loader=_ComposeLoader) or {}
+class _MergedLoader(_ComposeLoader):
+    """As Compose reads the tags: `!override` is its value, and a key under `!reset` is gone
+    (`networks: !reset [inner]` ends on the default network, a service `evil: !reset {}` does
+    not exist), whatever follows the tag."""
+
+    def construct_mapping(self, node, deep=False):
+        if isinstance(node, yaml.MappingNode):
+            node.value = [
+                (key, value) for key, value in node.value if value.tag != "!reset"
+            ]
+        return super().construct_mapping(node, deep)
+
+
+def compose_document(path: Path, *, as_compose: bool = False) -> object:
+    """A Compose file, its merge tags read as plain values; {} for an empty one. By default
+    a value under `!reset` is read as written, so that a check on what a file publishes
+    never misses an entry (fail closed). With `as_compose` the tags mean what they mean to
+    Compose, for what a file declares: the services it has, the networks a service joins."""
+    text = path.read_text(encoding="utf-8")
+    if as_compose:
+        return yaml.load(text, Loader=_MergedLoader) or {}
+    return yaml.load(text, Loader=_ComposeLoader) or {}
 
 
 def _compose_services(addon_path: Path) -> dict[str, dict]:

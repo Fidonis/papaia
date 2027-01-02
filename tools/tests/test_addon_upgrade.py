@@ -491,6 +491,60 @@ def test_a_directory_with_another_name_is_fine_once_the_project_is_recorded(worl
     assert _plan(world["config"], world["repo"], other) == 0
 
 
+def _v2_asks(world, names: list[str], services: list[str] | None = None) -> None:
+    manifest = world["v2"] / "papaia-app.yaml"
+    doc = yaml.safe_load(manifest.read_text(encoding="utf-8"))
+    doc["pki"] = {"services": [
+        {"name": "paperless", "uid": 1, "server": {"dns": names}},
+    ]}
+    manifest.write_text(yaml.safe_dump(doc), encoding="utf-8")
+    compose = {"services": {n: {} for n in services or ["paperless"]}}
+    compose["services"]["paperless-gate"] = {"network_mode": "service:paperless"}
+    (world["v2"] / "docker-compose.yml").write_text(yaml.safe_dump(compose), encoding="utf-8")
+
+
+def test_an_upgrade_refuses_a_request_the_install_would_refuse(world, capsys):
+    """The block of the new version is judged as at the install, before anything changes:
+    a name of the core is no name of the add-on."""
+    _v2_asks(world, ["paperless", "keycloak"])
+    before = _snapshot(world["config"])
+
+    assert _plan(world["config"], world["repo"], world["v2"], force=True) == 2
+    err = capsys.readouterr().err
+    assert "not a name of add-on 'paperless'" in err and "keycloak" in err
+    assert _apply(world["config"], world["repo"], world["v2"], force=True) == 2
+    assert "not a name of add-on 'paperless'" in capsys.readouterr().err
+    assert _snapshot(world["config"]) == before
+
+
+def test_an_upgrade_refuses_an_alias_another_add_on_holds_a_server_request_for(world, capsys):
+    beta = world["tmp"] / "beta"
+    beta.mkdir()
+    (beta / "papaia-app.yaml").write_text(yaml.safe_dump(
+        {"name": "beta", "pki": {"services": [{"name": "beta-api", "uid": 1,
+                                               "server": {"dns": ["beta-api"]}}]}}))
+    (beta / "docker-compose.yml").write_text(yaml.safe_dump({"services": {"beta-api": {}}}))
+    deployed = _deployment(world["config"])
+    deployed["addons"].append({"name": "beta", "path": str(beta), "active": True})
+    (world["config"] / "deployment.yaml").write_text(yaml.safe_dump(deployed))
+    compose = {"services": {"paperless": {"container_name": "beta-api"}, "paperless-gate": {
+        "network_mode": "service:paperless"}}}
+    (world["v2"] / "docker-compose.yml").write_text(yaml.safe_dump(compose), encoding="utf-8")
+    before = _snapshot(world["config"])
+
+    assert _plan(world["config"], world["repo"], world["v2"], force=True) == 2
+    err = capsys.readouterr().err
+    assert "'beta-api'" in err and "add-on 'beta'" in err
+    assert _apply(world["config"], world["repo"], world["v2"], force=True) == 2
+    assert "add-on 'beta'" in capsys.readouterr().err
+    assert _snapshot(world["config"]) == before
+
+
+def test_an_upgrade_accepts_a_request_for_its_own_services(world):
+    _v2_asks(world, ["paperless", "worker"], ["paperless", "worker"])
+    assert _plan(world["config"], world["repo"], world["v2"], force=True) == 0
+
+
 def test_a_manifest_of_another_add_on_is_refused(world, capsys):
     manifest = world["v2"] / "papaia-app.yaml"
     manifest.write_text(
@@ -797,7 +851,7 @@ def test_an_upgrade_renders_the_add_ons_integration_again(world):
 
 
 def _rollback_args(world, **fields) -> argparse.Namespace:
-    return _args(world["config"], world["repo"], force=False, **fields)
+    return _args(world["config"], world["repo"], **{"force": False, **fields})
 
 
 def _upgraded(world) -> None:
@@ -835,6 +889,68 @@ def test_a_rollback_goes_back_one_step_and_forgets_it(world):
     # Nothing is taken out of the bundle: the keys of the newer version stay.
     assert _bundle(world["config"]) == bundle_after_upgrade
     assert common.parse_env_file(world["v1"] / ".env") == bundle_after_upgrade
+
+
+def _beta_holds_api(world) -> None:
+    """Version 1 of `paperless` asks for the name `paperless-x` (besides its own service);
+    version 2 does not, and `beta`, installed after the upgrade and with a service of that name,
+    holds it with a certificate issued for it."""
+    manifest = world["v1"] / "papaia-app.yaml"
+    doc = yaml.safe_load(manifest.read_text(encoding="utf-8"))
+    doc["pki"] = {"services": [{"name": "paperless-main", "uid": 1,
+                                "server": {"dns": ["paperless-main", "paperless-x"]}}]}
+    manifest.write_text(yaml.safe_dump(doc), encoding="utf-8")
+    compose = {"services": {"paperless": {}, "paperless-main": {}, "paperless-gate": {
+        "network_mode": "service:paperless"}}}
+    (world["v1"] / "docker-compose.yml").write_text(yaml.safe_dump(compose), encoding="utf-8")
+    _upgraded(world)
+    beta = world["tmp"] / "beta"
+    beta.mkdir()
+    (beta / "papaia-app.yaml").write_text(yaml.safe_dump(
+        {"name": "beta", "pki": {"services": [{"name": "paperless-x", "uid": 1,
+                                               "server": {"dns": ["paperless-x"]}}]}}))
+    (beta / "docker-compose.yml").write_text(yaml.safe_dump({"services": {"paperless-x": {}}}))
+    deployed = _deployment(world["config"])
+    deployed["addons"].append({"name": "beta", "path": str(beta), "active": True})
+    (world["config"] / "deployment.yaml").write_text(yaml.safe_dump(deployed))
+    pki_dir = world["config"] / "pki"
+    pki_dir.mkdir(exist_ok=True)
+    (pki_dir / "inventory.json").write_text(json.dumps({"services": [
+        {"module": "beta", "name": "paperless-x", "dns": ["paperless-x"], "client": False},
+    ]}))
+
+
+def test_a_rollback_to_a_version_whose_request_another_add_on_holds_is_refused(world, capsys):
+    _beta_holds_api(world)
+    before = _snapshot(world["config"])
+    capsys.readouterr()
+
+    assert cli_addon.cmd_addon_rollback_plan(_rollback_args(world, force=True)) == 2
+    assert cli_addon.cmd_addon_rollback_apply(_rollback_args(world, force=True)) == 2
+
+    err = capsys.readouterr().err
+    assert "cannot go back to the version before" in err and "add-on 'beta'" in err
+    assert _entry(world["config"])["path"] == str(world["v2"].resolve())
+    assert _snapshot(world["config"]) == before
+
+
+def test_the_way_back_of_a_failed_upgrade_goes_back_and_says_what_the_next_start_does(
+    world, capsys
+):
+    _beta_holds_api(world)
+    capsys.readouterr()
+
+    args = _rollback_args(world, force=True, automatic=True)
+    assert cli_addon.cmd_addon_rollback_apply(args) == 0
+
+    assert _entry(world["config"])["path"] == str(world["v1"].resolve())
+    err = capsys.readouterr().err
+    assert "the next start holds back" in err and "add-on 'beta'" in err
+    # What the next start does: `beta` keeps the name, the add-on that went back is held.
+    from lib import pki
+
+    held = [r for r in pki.collect(world["config"], world["repo"]) if r.hold]
+    assert {r.label for r in held} == {"paperless/paperless-main"}
 
 
 def _install(world, path) -> int:
