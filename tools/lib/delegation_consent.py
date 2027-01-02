@@ -167,3 +167,25 @@ def check_manifest(manifest: dict, name: str) -> None:
         for entry in (exposes if isinstance(exposes, list) else ())
     ):
         raise DelegationConsentError(f"{KEY}: no entry of exposes declares a delegation")
+
+
+# Keycloak's own texts of the scopes every such client has, in words a person understands.
+# The keys are Keycloak's, so they hold for every client of the realm that asks for consent.
+SCOPE_TEXTS = {
+    "de": {
+        "offlineAccessScopeConsentText": "Das gilt auch, wenn Sie nicht angemeldet sind.",
+        "emailScopeConsentText": "Ihre E-Mail-Adresse",
+        "profileScopeConsentText": "Ihr Name",
+        "rolesScopeConsentText": "Ihre Rollen in papaia",
+    },
+    "en": {
+        "offlineAccessScopeConsentText": "This also applies while you are not signed in.",
+        "emailScopeConsentText": "Your email address",
+        "profileScopeConsentText": "Your name",
+        "rolesScopeConsentText": "Your roles in papaia",
+    },
+}
+# The attribute by which Keycloak orders the lines: the sentence of the add-on is the first.
+ORDER = "gui.order"
+SENTENCE_ORDER = "1"
+SCOPE_ORDER = {"offline_access": "2", "email": "3", "profile": "4", "roles": "5"}

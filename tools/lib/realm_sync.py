@@ -4260,6 +4260,7 @@ def _consent_attributes(asked: consent.Consent) -> dict[str, str]:
         **_SCOPE_ATTRIBUTES,
         "display.on.consent.screen": "true",
         "consent.screen.text": f"${{{asked.text_key}}}",
+        consent.ORDER: consent.SENTENCE_ORDER,
     }
 
 
@@ -4462,6 +4463,7 @@ class _Reconciler(_Actions):
         self.declared_scopes()
         self.realm_defaults()
         self.shared_scopes()
+        self.consent_lines()
         self.person_scope()
         scopes = self._scopes()
         clients = self._clients()
@@ -5229,6 +5231,51 @@ class _Reconciler(_Actions):
                     path,
                     [role],
                 )
+
+    def consent_lines(self) -> None:
+        """The other lines of the consent page: words a person understands for Keycloak's own
+        scopes, below the sentence of the add-on and in a fixed order. Only while an add-on
+        asks, and only what nobody set: an operator's text or order stays. Without an add-on
+        that asks, the texts that are still these words go; the order says nothing then."""
+        for language in consent.LANGUAGES:
+            have = self.call("GET", f"/localization/{language}") or {}
+            for key, words in sorted(consent.SCOPE_TEXTS[language].items()):
+                if self.plan.consents and key not in have:
+                    self.do(
+                        Change("realm", kcs._REALM, f"text {key} ({language}) set", "set_text"),
+                        "POST",
+                        f"/localization/{language}",
+                        {key: words},
+                    )
+                elif not self.plan.consents and have.get(key) == words:
+                    self.do(
+                        Change(
+                            "realm", kcs._REALM, f"text {key} ({language}) removed",
+                            "remove_text", "config_changed", "delete",
+                        ),
+                        "DELETE",
+                        f"/localization/{language}/{key}",
+                    )
+        if not self.plan.consents:
+            return
+        scopes = self._scopes()
+        for name, place in consent.SCOPE_ORDER.items():
+            scope = scopes.get(name)
+            if scope is None or (scope.get("attributes") or {}).get(consent.ORDER):
+                continue
+            self.do(
+                Change(
+                    "client-scope", name, "place on the consent page set", "update_scope"
+                ),
+                "PUT",
+                f"/client-scopes/{scope['id']}",
+                {
+                    "id": scope["id"],
+                    "name": name,
+                    "protocol": scope.get("protocol"),
+                    "attributes": {**(scope.get("attributes") or {}), consent.ORDER: place},
+                },
+            )
 
     def _client_name(self, uid: str | None) -> str:
         if uid and not self.client_names:

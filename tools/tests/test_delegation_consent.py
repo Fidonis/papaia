@@ -216,3 +216,44 @@ def test_the_key_needs_generation_35():
     assert ("delegation_consent", 35) in compat.manifest_generation_features(
         {consent.KEY: TEXTS}
     )
+
+
+OFFLINE = "offlineAccessScopeConsentText"
+WORDS = {k for texts in consent.SCOPE_TEXTS.values() for k in texts}
+
+
+def _places(realm: FakeRealm) -> dict[str, str | None]:
+    names = (SCOPE, *consent.SCOPE_ORDER)
+    return {n: realm.scope_by_name(n)["attributes"].get(consent.ORDER) for n in names}
+
+
+def test_the_other_lines_have_plain_words_and_a_place_below_the_sentence():
+    realm = FakeRealm()
+    _run(realm, _plan([_asking()]))
+    for language in consent.LANGUAGES:
+        assert consent.SCOPE_TEXTS[language].items() <= realm.texts[language].items()
+    assert list(_places(realm).values()) == ["1", "2", "3", "4", "5"]
+    assert _run(realm, _plan([_asking()])) == []
+
+
+def test_the_words_and_places_of_an_operator_stay():
+    realm = FakeRealm()
+    realm.texts["de"] = {OFFLINE: "Auch nachts."}
+    realm.scope_by_name("email")["attributes"][consent.ORDER] = "9"
+    _run(realm, _plan([_asking()]))
+    assert realm.texts["de"][OFFLINE] == "Auch nachts."
+    assert realm.texts["en"][OFFLINE] == consent.SCOPE_TEXTS["en"][OFFLINE]
+    assert _places(realm)["email"] == "9"
+    realm.texts["en"][OFFLINE] = "At night, too."
+    assert _run(realm, _plan([_asking()])) == []
+    _run(realm, _plan([_flow(delegation=DELEGATION)]))
+    assert realm.texts == {"de": {OFFLINE: "Auch nachts."}, "en": {OFFLINE: "At night, too."}}
+
+
+def test_without_an_addon_that_asks_no_text_of_keycloak_is_touched():
+    realm = FakeRealm()
+    _run(realm, _plan([_flow(delegation=DELEGATION)]))
+    assert not WORDS & {k for texts in realm.texts.values() for k in texts}
+    assert not any(
+        realm.scope_by_name(n)["attributes"].get(consent.ORDER) for n in consent.SCOPE_ORDER
+    )

@@ -244,3 +244,14 @@ def test_what_becomes_of_a_delegation_from_before_the_question(realm):
     _admin("DELETE", f"/papaia/users/{user}/consents/{HOLDER}")
     status, said = _token(grant_type="refresh_token", refresh_token=new["refresh_token"])
     assert (status, said["error"]) == (400, "invalid_grant")
+
+
+def test_the_page_says_the_other_scopes_in_plain_words_below_the_sentence(realm):
+    api, password = realm
+    rs.reconcile(api.call, _plan(asking=True), apply=True)
+    for language in ("de", "en"):
+        (_, page), _ = _Browser(password, LANGUAGE[language]).grant("login consent")
+        words = consent.SCOPE_TEXTS[language]
+        scopes = ("offlineAccess", "email", "profile", "roles")
+        lines = [TEXTS[language], *(words[f"{scope}ScopeConsentText"] for scope in scopes)]
+        assert " ".join(lines) in " ".join(page.split()), language

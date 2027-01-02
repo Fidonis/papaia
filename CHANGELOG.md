@@ -56,6 +56,11 @@ based on merged pull requests; this file mirrors the published releases.
   that depend on the installation such as a tenant name. An add-on without a frame gets none and
   a host outside the frame stops the render; a protected host is left off the list with a warning
   (`docs/egress.md`, "Operator hosts", ADR 0054).
+- **The consent page lists the other scopes in plain words**, below the sentence of the add-on and
+  in a fixed order: "This also applies while you are not signed in." in place of "Offline Access",
+  and the email address, name and roles of the person. Nothing is hidden. The words apply to every
+  client of the realm that asks for consent, while an add-on declares `delegation_consent`. A text
+  or an order an operator set stays.
 - **The connection registry as a source of the egress proxy** (profile `connect`, ADR 0055):
   the source `papaia-connect` has an empty allow list, and exactly `login.microsoftonline.com:443`
   while the switch `CONNECT_M365_PERSONS=direct` (read only by `papaia-ctl`) is set in
