@@ -1119,7 +1119,7 @@ requires-dist = [
     { name = "numpy", marker = "extra == 'dev'", specifier = "==2.6.0" },
     { name = "openpyxl", marker = "extra == 'dev'", specifier = "==3.1.5" },
     { name = "pandas", marker = "extra == 'dev'", specifier = "==3.1.2" },
-    { name = "papaia-kit", path = "vendor/papaia-kit/0.6.0/papaia_kit-0.6.0-py3-none-any.whl" },
+    { name = "papaia-kit", path = "vendor/papaia-kit/0.7.0/papaia_kit-0.7.0-py3-none-any.whl" },
     { name = "pillow", marker = "extra == 'dev'", specifier = "==13.0.0" },
     { name = "protobuf", marker = "extra == 'dev'", specifier = "==7.37.1" },
     { name = "pypdf", marker = "extra == 'dev'", specifier = "==7.4.2" },
@@ -1133,8 +1133,8 @@ provides-extras = ["dev"]
 
 [[package]]
 name = "papaia-kit"
-version = "0.6.0"
-source = { path = "vendor/papaia-kit/0.6.0/papaia_kit-0.6.0-py3-none-any.whl" }
+version = "0.7.0"
+source = { path = "vendor/papaia-kit/0.7.0/papaia_kit-0.7.0-py3-none-any.whl" }
 dependencies = [
     { name = "cryptography" },
     { name = "jinja2" },
@@ -1144,7 +1144,7 @@ dependencies = [
     { name = "referencing" },
 ]
 wheels = [
-    { filename = "papaia_kit-0.6.0-py3-none-any.whl", hash = "sha256:183be0ffb13ba4c50b887849581d8ade1d00d1068fd4df0b9d6cce7688bf282b" },
+    { filename = "papaia_kit-0.7.0-py3-none-any.whl", hash = "sha256:7c45233e9d1e093cda0fe1b275c96a6934588cc905e6a9861b22b9772084e105" },
 ]
 
 [package.metadata]

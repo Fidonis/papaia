@@ -591,6 +591,11 @@ class _ClassGuard(CustomLogger):
             "event": "operation",
         }
 
+    def passes(self, user_api_key_dict, data):
+        """Whether the platform halt and this guard let the request pass. Writes nothing."""
+        return not self._halt.halted() and (
+            _is_master(user_api_key_dict) or self.judge(user_api_key_dict, data) is None)
+
     async def async_pre_call_hook(self, user_api_key_dict, cache, data, call_type):
         if self._halt.halted():
             _refuse_halted()
@@ -1145,8 +1150,12 @@ def _away(error):
 
 class _PersonMemory(CustomLogger):
     def __init__(self, url=None, key_file=MEMORY_KEY_FILE, guard=None, router=None,
-                 clock=time.monotonic):
+                 clock=time.monotonic, gate=None):
         super().__init__()
+        # Behind LiteLLM the halt and the class guard check a request after this hook, which
+        # therefore asks `gate` before it hands a message on. Behind agentgateway model-guard
+        # has checked before the request reaches the processor.
+        self._gate = gate
         self._url = os.environ.get(MEMORY_URL_ENV, "") if url is None else url
         self._key_file = key_file
         self._guard = guard if guard is not None else papaia_class_guard
@@ -1262,11 +1271,12 @@ class _PersonMemory(CustomLogger):
         except Exception as error:  # noqa: BLE001 - learning never touches a conversation
             _memory_log(f"nothing learned ({type(error).__name__})")
 
-    def _may_learn(self, route_class):
+    def _may_learn(self, route_class, data_class):
         """Learning gives the message to a second model: never one rated below the route the
-        person chose, and none while that route is not known."""
+        person chose or below the class the request names, and none while that route is not
+        known."""
         learner = self.lowest_class(LEARN_ALIAS) if route_class else None
-        return learner is not None and _RANK[learner] >= _RANK[route_class]
+        return learner is not None and _RANK[learner] >= max(_RANK[route_class], _RANK[data_class])
 
     def _hand_on(self, token, messages, conversation, data_class):
         message = said_now(messages)
@@ -1343,7 +1353,8 @@ class _PersonMemory(CustomLogger):
             block = await self._ask(token, route_class, room) if route_class else ""
             told, classes = await self._told(
                 token, module, data, route_class, room) if block else ({}, {})
-            learn = self._may_learn(route_class)
+            data_class = self._conversation_class(data, route_class)
+            learn = self._may_learn(route_class, data_class)
             messages = await self._fitting(token, messages, route_class, block, room)
             data["messages"] = messages
         except Exception as error:  # noqa: BLE001 - a conversation never fails for its memory
@@ -1353,14 +1364,24 @@ class _PersonMemory(CustomLogger):
             if module is not None:
                 self._unchecked(data, messages, route_class)
             return data
-        if learn and module is not None:  # nothing is learned where no person speaks
-            self._hand_on(token, messages, conversation,
-                          self._conversation_class(data, route_class))
+        # nothing is learned where no person speaks
+        if learn and module is not None and self._passes(user_api_key_dict, data):
+            self._hand_on(token, messages, conversation, data_class)
         if block:
             self._hold(data, messages, block, told, classes, person=module is not None)
             # A plain string: nothing but the block itself goes on with the request.
             data["messages"] = add_block(messages, str(block))
         return data
+
+    def _passes(self, user_api_key_dict, data):
+        """The answer of the gateway's checks on the request; without one, it does not pass."""
+        if self._gate is None:
+            return True
+        try:
+            return self._gate(user_api_key_dict, data)
+        except Exception as error:  # noqa: BLE001 - a conversation never fails for its memory
+            _memory_log(f"nothing learned ({type(error).__name__})")
+            return False
 
     def _unchecked(self, data, messages, route_class):
         """Without papaia-memory nobody can tell which sentences of an earlier answer repeat an
@@ -1544,7 +1565,7 @@ class _PersonMemory(CustomLogger):
                 return
 
 
-papaia_person_memory = _PersonMemory()
+papaia_person_memory = _PersonMemory(gate=papaia_class_guard.passes)
 
 
 # ── delivery of the outbox to papaia-audit ──────────────────────────────────

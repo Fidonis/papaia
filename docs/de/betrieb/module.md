@@ -126,6 +126,28 @@ sudo papaia-ctl pairing approve --client=flow-console --audience=papaia-prefs
 papaia-ctl start
 ```
 
+Der Werkzeug-Server eines Add-ons (`mcp-paperless`, `mcp-espocrm`) kann mit dem Token, das er
+von der Person erhält, deren Vorlieben aus `prefs` lesen (ADR 0046). Das ist eine Lesekopplung
+mit genau der Wirkung `r`; ein anderes Ziel, Schreiben oder Rollen lehnt `pairing approve` ab.
+Ohne die Freigabe lehnt die Anmeldung den Tausch ab:
+
+```sh
+papaia-ctl pairing approve --client=mcp-paperless --audience=papaia-prefs --effects=r
+papaia-ctl start
+```
+
+Wirksam wird die Kopplung, wenn außerdem Mein Bereich (Profil `me`) läuft und das Add-on seinen
+öffentlichen Schlüssel hinterlegt hat (`client_keys`); fehlt etwas, nennt `papaia-ctl realm sync`
+es in einem Hinweis und der Client bleibt ohne Anmeldung. Ist die Schlüsseldatei unbrauchbar,
+warnt der Lauf, verwendet nichts daraus und nimmt dem Server das Recht; alles Übrige wird
+angewendet. Tauschen kann der Server nur das Token
+einer Person, das der Chat oder ein mit dem Server gekoppelter Client ausgestellt bekommen hat
+und das den Server als Ziel nennt, und nur in ein Token für `papaia-prefs`.
+`papaia-ctl pairing revoke --client=mcp-paperless --audience=papaia-prefs` nimmt das Recht mit
+dem nächsten Realm-Sync zurück. Bei einem externen Identitätsanbieter setzt der Kern keine dieser
+Grenzen: Richten Sie den Tausch dort mit denselben Einschränkungen ein; die Checkliste von
+`papaia-ctl setup` nennt sie.
+
 Das Verbindungsregister wird wie die anderen optionalen Module ein- und ausgeschaltet: mit
 `papaia-ctl setup --connect` / `--no-connect` oder im Manager unter Einstellungen > Module. Bei
 einer neuen Installation ist es aus; ein späteres `setup` behält die gespeicherte Wahl.
@@ -281,6 +303,20 @@ papaia-ctl doctor
   papaia-ctl pairing approve --client=flow-console --audience=papaia-data --effects=r
   ```
 
+## Schlüsseldateien der Module
+
+Die öffentlichen Schlüssel seiner Clients legt ein Modul in Dateien seines
+Konfigurationsordners ab (`client_keys`); `papaia-ctl realm sync` und
+`papaia-ctl realm keys apply <modul>` tragen sie im Realm ein. Ist eine Datei unbrauchbar (nicht
+lesbar, keine reguläre Datei, für Gruppe oder andere schreibbar oder ohne gültigen öffentlichen
+Schlüsselsatz), warnt der Lauf mit Client und Grund und verwendet nichts daraus. Der Client gilt
+dann als ohne Schlüssel: Die eingetragenen Schlüssel werden entfernt, er kann sich nicht mehr
+anmelden, und `papaia-ctl realm sync --check` meldet eine Abweichung. Alles Übrige wird
+angewendet. Danach die Datei in Ordnung bringen und `papaia-ctl realm sync` oder
+`papaia-ctl realm keys apply <modul>` ausführen; der zweite Befehl endet mit Fehlerstatus, solange
+eine Datei des Moduls unbrauchbar ist. Für den Server, der Vorlieben liest, gilt der Abschnitt
+[Mein Bereich und das Verbindungsregister](#mein-bereich-und-das-verbindungsregister).
+
 ## Rollen der Person im getauschten Token
 
 Ein Modul mit Token-Tausch, etwa der Arbeitsplatz (`papaia-work`), erreicht einen
@@ -320,6 +356,10 @@ papaia-ctl start
   und meldet das; ihre Teile sind dann einzeln zu nennen.
 - Die Rollen wirken je Zielgruppe: Halten mehrere Clients dieselbe Zielgruppe, gilt nur, was
   alle ihre Kopplungen nennen. Der Abgleich meldet zurückgehaltene Rollen.
+- Hält ein deklariertes Dienstkonto dieselbe Zielgruppe und keine der genannten Rollen, fehlt sie
+  danach in seinen Tokens, und der Server lehnt es mit 401 ab. `pairing approve` und
+  `realm sync` warnen und nennen das Konto. Ausweg: die Kopplung mit `pairing revoke`
+  entziehen und `papaia-ctl realm sync` ausführen.
 - Solange das Dienstkonto `svc-flow-knowledge` die Zielgruppe `mcp-qdrant` hält, ordnet der
   Abgleich ihrem Scope keine Rolle aus einer Kopplung zu, auch für keinen anderen Client. Das
   Beispiel oben wirkt dann nicht; Personen brauchen eine Freigabe, die sie selbst nennt
@@ -589,7 +629,9 @@ anderes installiertes Modul deklariert sie), und ein Client ohne Kennzeichen des
 Namen trägt (`<modul>`, `mcp-<modul>`, auch mit Anhang): Zuerst die Nennung entfernen oder
 Rolle bzw. Client in Keycloak löschen. Er löscht danach
 `addons/<modul>/` mit allen erzeugten Geheimnissen, die Freigabelisten seiner Audiences und
-die Schlüssel seiner Dienstkonten. Behaltene Volumes lassen sich mit neu erzeugten
+die Schlüssel seiner Dienstkonten. Ordner darin, die ein Container als root geschrieben hat
+(etwa `keys`), löscht er über einen kurzlebigen Container. Geht das nicht, endet er mit Status 3,
+ändert nichts und nennt den nötigen Befehl `sudo chown`. Behaltene Volumes lassen sich mit neu erzeugten
 Geheimnissen nicht mehr öffnen. Er fragt nach; ohne Terminal braucht er `-y`.
 
 Bei einem Modul mit eigenem Dienstkonto lässt `addon forget` auch papaia-connect entfernen,

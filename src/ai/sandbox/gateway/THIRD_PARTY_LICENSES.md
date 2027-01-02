@@ -25,7 +25,7 @@ loaded by the Python process (dynamic linking); none is changed.
 | attrs | 26.1.0 | MIT | `attrs-26.1.0.dist-info/licenses/LICENSE` |
 | rpds-py | 2026.9.1 | MIT | `rpds_py-2026.9.1.dist-info/licenses/LICENSE` |
 | typing-extensions | 4.16.0 | PSF-2.0 | `typing_extensions-4.16.0.dist-info/licenses/LICENSE` |
-| papaia-kit | 0.6.0 | MIT | `papaia_kit-0.6.0.dist-info/licenses/LICENSE` |
+| papaia-kit | 0.7.0 | MIT | `papaia_kit-0.7.0.dist-info/licenses/LICENSE` |
 | PyJWT | 2.15.1 | MIT | `pyjwt-2.15.1.dist-info/licenses/LICENSE` |
 | PyYAML | 6.0.3 | MIT | `pyyaml-6.0.3.dist-info/licenses/LICENSE` |
 | Fonts Manrope, IBM Plex Sans and IBM Plex Mono inside the papaia-kit wheel (the server does not use them) | as bundled | OFL-1.1 | `/usr/local/lib/python3.12/site-packages/papaia_kit/_data/tokens/licenses/OFL-1.1-*.txt` |

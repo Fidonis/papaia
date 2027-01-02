@@ -31,6 +31,15 @@ like) are refused by the proxy unless the operator opens a range for an add-on i
 installation has no source and no target: nothing leaves the stack until an add-on
 asks for it.
 
+A host that depends on the installation (a tenant name inside a host name) cannot be in a
+manifest. The add-on then declares a frame, `networks.egress.operator_hosts: ["*.example.org"]`
+(one label below a suffix of at least two labels), and the operator names exact hosts inside
+it in `$PAPAIA_CONFIG_DIR/security/egress-operator-hosts.yaml`. They join the add-on's allow
+list on port 443. An add-on without a frame gets none and a host outside every frame stops
+the render; a host that is protected is left off the list with a warning. The proxy's checks
+(protected hosts, internal addresses) apply to them like to any other host (docs/egress.md,
+ADR 0054).
+
 The egress network is where the proxy tells the sources apart, so it must belong to
 exactly one add-on: scoped to its name, internal, never a core or Docker network, never
 a network another add-on declares and never the add-on's own app network (core services
@@ -43,6 +52,7 @@ import ipaddress
 import json
 import re
 import stat
+import sys
 from pathlib import Path
 from urllib.parse import urlsplit
 
@@ -59,6 +69,9 @@ CONFIG_FILE = "infra/egress/egress.json"
 UPSTREAM_PASSWORD_FILE = "infra/egress/upstream-proxy-password"
 PROTECTED_HOSTS_FILE = "security/protected-hosts.yaml"
 INTERNAL_TARGETS_FILE = "security/egress-internal-targets.yaml"
+OPERATOR_HOSTS_FILE = "security/egress-operator-hosts.yaml"
+# The one port of an operator host; the manifest's own allow rules name their ports.
+OPERATOR_PORT = 443
 UPSTREAM_KEY = "PAPAIA_EGRESS_UPSTREAM_PROXY"
 NO_PROXY_KEY = "PAPAIA_EGRESS_NO_PROXY"
 
@@ -69,6 +82,9 @@ _SOURCE_RE = re.compile(r"^[a-z0-9][a-z0-9-]{0,54}$")
 _NETWORK_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$")
 _CATALOG_RE = re.compile(r"^[A-Za-z0-9_.-]{1,128}$")
 _MAX_ENTRIES = 256
+# A last label of digits or of the form 0x... makes a name an address in the old notations
+# (127.1, 0x7f.0.0.1) that a resolver turns into one; no top-level domain looks like that.
+_NUMERIC_LABEL_RE = re.compile(r"^(?:[0-9]+|0x[0-9a-f]*)$")
 # Docker's own networks; an add-on never gets to put the proxy on one of them.
 _DOCKER_NETWORKS = ("bridge", "host", "none")
 # First labels of names inside the stack: the proxy's own aliases and the services.
@@ -134,7 +150,7 @@ def normalise_host(value: object, *, networks: bool = False) -> str:
 def _check_fields(obj: object, required: set[str], optional: set[str]) -> dict:
     if not isinstance(obj, dict):
         raise ValueError("expected a mapping")
-    unknown = sorted(set(obj) - required - optional)
+    unknown = sorted(str(key) for key in set(obj) - required - optional)
     missing = sorted(required - set(obj))
     if unknown:
         raise ValueError(f"unknown field(s) {', '.join(unknown)}")
@@ -303,6 +319,162 @@ def _check_internal(addon_path: Path, network: str, config_dir: Path) -> None:
     raise ValueError(f"{compose.name} must create the network {network!r} with internal: true")
 
 
+def _frame(value: object) -> str:
+    """A frame of `networks.egress.operator_hosts`: `*.` and a suffix of at least two
+    labels, in lower case. The suffix follows the rules of an allowed host, so a frame
+    cannot reach into the stack or take in a whole top-level domain."""
+    if not isinstance(value, str) or not value.startswith("*."):
+        raise ValueError(f"{value!r} is not a frame such as '*.example.org'")
+    suffix = value[2:]
+    if len(suffix.split(".")) < 2:
+        raise ValueError(f"{value!r} takes in a whole top-level domain")
+    host = allowed_host(suffix)
+    try:
+        ipaddress.ip_address(host)
+    except ValueError:
+        pass
+    else:
+        raise ValueError(f"{value!r}: an address is not a suffix")
+    if host != suffix:
+        raise ValueError(f"{value!r} must be in lower case without a trailing dot")
+    if _NUMERIC_LABEL_RE.match(host.rsplit(".", 1)[-1]):
+        raise ValueError(f"{value!r} ends in a number, which reads as an address")
+    if f".{host}".endswith((".docker.internal", ".localhost")):
+        raise ValueError(f"{value!r} lies in the namespace of the Docker host")
+    return value
+
+
+def operator_host(value: object) -> str:
+    """An exact host the operator sets: a DNS name in lower case without a trailing dot,
+    outside the stack (the rules of an allowed host). No wildcard, address, port, scheme or
+    path."""
+    if not isinstance(value, str):
+        raise ValueError(f"not a host: {value!r}")
+    host = allowed_host(value)
+    try:
+        ipaddress.ip_address(host)
+    except ValueError:
+        pass
+    else:
+        raise ValueError(f"{value!r} is an address; name a host")
+    if host != value:
+        raise ValueError(f"{value!r} must be in lower case without a trailing dot")
+    if _NUMERIC_LABEL_RE.match(host.rsplit(".", 1)[-1]):
+        raise ValueError(f"{value!r} ends in a number, which reads as an address")
+    return host
+
+
+def in_frame(host: str, frame: str) -> bool:
+    """Whether `host` is exactly one label below the suffix of `frame` (`*.suffix`)."""
+    head, dot, rest = host.partition(".")
+    return bool(head) and dot == "." and rest == frame[2:]
+
+
+def load_operator_hosts(config_dir: Path) -> dict[str, list[tuple[str, str]]]:
+    """The hosts the operator set, per add-on, as (host, entry name) in file order. The
+    file is not seeded: without it no add-on has an operator host."""
+    path = config_dir / OPERATOR_HOSTS_FILE
+    found: dict[str, list[tuple[str, str]]] = {}
+    if not path.is_file():
+        return found
+    try:
+        raw = yaml.safe_load(path.read_text(encoding="utf-8"))
+        for item in _list([] if raw is None else raw, "the list"):
+            item = _check_fields(item, {"name", "hosts", "addons"}, set())
+            name = item["name"]
+            if not isinstance(name, str) or not _NAME_RE.match(name):
+                raise ValueError(f"bad name {name!r}")
+            hosts = _list(item["hosts"], "hosts")
+            addons = _list(item["addons"], "addons")
+            if not hosts or not addons:
+                raise ValueError(f"{name}: hosts and addons must not be empty")
+            try:
+                checked = [operator_host(h) for h in hosts]
+            except ValueError as exc:
+                raise ValueError(f"{name}: {exc}") from None
+            for addon in addons:
+                if not isinstance(addon, str) or not _SOURCE_RE.match(addon):
+                    raise ValueError(f"{name}: bad add-on name {addon!r}")
+                known = found.setdefault(addon, [])
+                known.extend((h, name) for h in checked if (h, name) not in known)
+    except (OSError, UnicodeDecodeError, yaml.YAMLError, ValueError) as exc:
+        raise EgressError(f"{path}: {exc}") from exc
+    return found
+
+
+def _protected_names(config_dir: Path) -> set[str]:
+    """Every host name (not address or range) of the protected hosts. Reads the file only
+    where it exists: a read of the declarations seeds nothing."""
+    if not (config_dir / PROTECTED_HOSTS_FILE).is_file():
+        return set()
+    return {h for e in load_protected_entries(config_dir) for h in e["hosts"]}
+
+
+def operator_hosts_refusal(config_dir: Path, name: str, manifest: dict) -> str | None:
+    """Why the render would stop with the version `manifest` describes registered as the
+    add-on `name`: the operator file lists a host that no frame of it takes in, or cannot be
+    used at all. For the commands that change the registered version, before they change
+    anything."""
+    try:
+        entries = load_operator_hosts(config_dir).get(name, [])
+    except EgressError as exc:
+        return str(exc)
+    networks = manifest.get("networks")
+    declared = networks.get("egress") if isinstance(networks, dict) else None
+    frames = declared.get("operator_hosts") if isinstance(declared, dict) else None
+    frames = [f for f in frames if isinstance(f, str)] if isinstance(frames, list) else []
+    for host, entry in entries:
+        if not any(in_frame(host, frame) for frame in frames):
+            return (
+                f"{config_dir / OPERATOR_HOSTS_FILE}: entry '{entry}' lists {host!r} for"
+                f" add-on '{name}', and no frame of this version takes it in; take the host"
+                " or the add-on out of the entry first"
+            )
+    return None
+
+
+def _apply_operator_hosts(
+    found: list[dict], active: set[str], config_dir: Path
+) -> None:
+    """Merge the operator's hosts into the allow list of each add-on (port 443). Stops, naming
+    the file, the add-on and the host, when an active add-on has no frame that takes the host
+    in. A protected host is left off and noted in the declaration
+    (`protected_operator_hosts`): a render that stopped on it would keep the protected list
+    that names it from the proxy. Entries of add-ons that are not active are ignored, so an
+    uninstall never stops the exit of the others. The proxy still checks the addresses behind
+    every name, which this check by name cannot."""
+    operator = load_operator_hosts(config_dir)
+    if not operator:
+        return
+    path = config_dir / OPERATOR_HOSTS_FILE
+    protected = _protected_names(config_dir)
+    declared = {d["name"]: d for d in found}
+    for addon, entries in operator.items():
+        if addon not in active:
+            continue
+        declaration = declared.get(addon)
+        frames = declaration.get("operator_hosts") if declaration else None
+        for host, entry in entries:
+            where = f"{path}: entry '{entry}': {host!r} for add-on '{addon}'"
+            if not frames:
+                raise EgressError(
+                    f"{where}: the add-on's manifest declares no networks.egress.operator_hosts"
+                )
+            if not any(in_frame(host, frame) for frame in frames):
+                raise EgressError(
+                    f"{where} is outside the frame(s) of its manifest ({', '.join(frames)})"
+                )
+            if host in protected:
+                declaration.setdefault("protected_operator_hosts", []).append((host, entry))
+                continue
+            for rule in declaration["allow"]:
+                if rule["host"] == host:
+                    rule["ports"] = sorted({*rule["ports"], OPERATOR_PORT})
+                    break
+            else:
+                declaration["allow"].append({"host": host, "ports": [OPERATOR_PORT]})
+
+
 def addon_egress(manifest: dict, config_dir: Path, addon_path: Path) -> dict | None:
     """The validated `networks.egress` declaration of one add-on manifest, with the
     network name resolved against the root .env, or None when it declares none."""
@@ -317,7 +489,7 @@ def addon_egress(manifest: dict, config_dir: Path, addon_path: Path) -> dict | N
     try:
         if not isinstance(name, str) or not _SOURCE_RE.match(name):
             raise ValueError(f"add-on name {name!r} cannot name an egress source")
-        declared = _check_fields(declared, {"network"}, {"allow"})
+        declared = _check_fields(declared, {"network"}, {"allow", "operator_hosts"})
         if not isinstance(declared["network"], str):
             raise ValueError("network must be a string")
         network = gen_override.resolve_app_network(declared["network"], config_dir)
@@ -341,9 +513,19 @@ def addon_egress(manifest: dict, config_dir: Path, addon_path: Path) -> dict | N
         for rule in _list(declared.get("allow", []), "allow"):
             rule = _check_fields(rule, {"host", "ports"}, set())
             allow.append({"host": allowed_host(rule["host"]), "ports": _ports(rule["ports"])})
+        frames = None
+        if "operator_hosts" in declared:
+            try:
+                given = _list(declared["operator_hosts"], "the list")
+                frames = list(dict.fromkeys(_frame(f) for f in given))
+            except ValueError as exc:
+                raise ValueError(f"operator_hosts: {exc}") from None
     except ValueError as exc:
         raise EgressError(f"add-on '{name}': networks.egress: {exc}") from exc
-    return {"name": name, "network": network, "allow": allow}
+    declaration = {"name": name, "network": network, "allow": allow}
+    if frames is not None:
+        declaration["operator_hosts"] = frames
+    return declaration
 
 
 def claims_of(manifest: dict, fallback: str, config_dir: Path) -> list[tuple[str, str, str]]:
@@ -381,7 +563,7 @@ def declarations(config_dir: Path, repo_root: Path | None = None) -> list[dict]:
     """The validated egress declarations of all active add-ons. Raises EgressError when
     one is unusable or names a network another add-on (active or not) declares."""
     base = repo_root if repo_root is not None else Path.cwd()
-    found, claims = [], []
+    found, claims, active = [], [], set()
     for addon in deployment.load(config_dir).get("addons") or []:
         if not addon.get("path"):
             continue
@@ -391,9 +573,11 @@ def declarations(config_dir: Path, repo_root: Path | None = None) -> list[dict]:
             continue
         claims.extend(claims_of(manifest, str(addon.get("name")), config_dir))
         if addon.get("active"):
+            active.add(str(addon.get("name")))
             declaration = addon_egress(manifest, config_dir, path)
             if declaration is not None:
                 found.append(declaration)
+    _apply_operator_hosts(found, active, config_dir)
     for declaration in found:
         name, network = declaration["name"], declaration["network"]
         for claimed, other, kind in claims:
@@ -403,6 +587,13 @@ def declarations(config_dir: Path, repo_root: Path | None = None) -> list[dict]:
                     f" of add-on '{other}'"
                 )
     return found
+
+
+def unknown_operator_addons(config_dir: Path) -> list[str]:
+    """The add-ons the operator file names that are not in deployment.yaml at all, most
+    likely a typo. Their entries are ignored, so an uninstall never stops the exit."""
+    installed = {str(a.get("name")) for a in deployment.load(config_dir).get("addons") or []}
+    return sorted(a for a in load_operator_hosts(config_dir) if a not in installed)
 
 
 def alias(source: str) -> str:
@@ -484,6 +675,22 @@ def render(config_dir: Path, repo_root: Path | None = None) -> Path:
     env = common.parse_env_file(config_dir / ".env")
     opened = load_internal_targets(config_dir)
     _refuse_targets_in_pool(env, opened)
+    # Only the render says it, once per run: the declarations are read by more than one step.
+    for missing in unknown_operator_addons(config_dir):
+        print(
+            f"WARNING: {config_dir / OPERATOR_HOSTS_FILE}: add-on '{missing}' is not installed;"
+            " its entries are ignored",
+            file=sys.stderr,
+        )
+    declared = declarations(config_dir, repo_root)
+    for d in declared:
+        for host, entry in d.get("protected_operator_hosts", ()):
+            print(
+                f"WARNING: {config_dir / OPERATOR_HOSTS_FILE}: entry '{entry}': {host!r} for"
+                f" add-on '{d['name']}' is a protected host ({PROTECTED_HOSTS_FILE}); it is"
+                " not added to the allow list",
+                file=sys.stderr,
+            )
     sources = [
         {
             "name": d["name"],
@@ -491,7 +698,7 @@ def render(config_dir: Path, repo_root: Path | None = None) -> Path:
             "allow": d["allow"],
             "internal": opened.get(d["name"], []),
         }
-        for d in declarations(config_dir, repo_root)
+        for d in declared
     ]
     # A model outside the stack (a declared inference host, or the test stack's hosted
     # model): each model gateway is one more source, allowed to exactly those hosts.
@@ -530,6 +737,18 @@ def render(config_dir: Path, repo_root: Path | None = None) -> Path:
         if any(s["name"] == rag["name"] for s in sources):
             raise EgressError(f"the source name '{rag['name']}' belongs to the RAG ingester")
         sources.append(rag)
+    # The connection registry, to Microsoft's token host while it is set to
+    # (lib/connect_network.py).
+    from . import connect_network
+
+    registry = connect_network.egress_source(config_dir)
+    if registry is not None:
+        if any(s["name"] == registry["name"] for s in sources):
+            raise EgressError(
+                f"add-on '{registry['name']}': networks.egress: the name is the source of the "
+                "connection registry"
+            )
+        sources.append(registry)
     # The sandbox to the hosts the operator released for code (lib/sandbox_profile.py).
     from . import sandbox_profile
 

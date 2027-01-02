@@ -19,6 +19,7 @@ from lib import (
     backup,
     catalog,
     chat_servers,
+    comm_matrix,
     compat,
     egress,
     envtree,
@@ -241,6 +242,30 @@ def test_the_gateway_gets_the_revocation_list_where_lifecycle_runs_beside_it(tmp
 
 def test_an_external_provider_clears_the_internal_key_address():
     assert gen_override._LOCAL_CA_VARIABLES["mcp-sandbox"] == ("OIDC_JWKS_URL",)
+
+
+# ── the firewall list ───────────────────────────────────────────────────────
+
+
+_RELEASED = "api.example.org,files.example.org:8443"
+_BOTH = [("api.example.org", [443]), ("files.example.org", [8443])]
+
+
+@pytest.mark.parametrize(
+    "profiles, allow, expected",
+    [
+        ("keycloak,work", _RELEASED, []),
+        ("keycloak,work,sandbox", "", []),
+        ("keycloak,work,sandbox", _RELEASED, _BOTH),
+    ],
+)
+def test_the_firewall_list_names_the_released_hosts_only_while_they_apply(
+    tmp_path, profiles, allow, expected
+):
+    config = _installation(tmp_path, profiles, f"SANDBOX_NETWORK_ALLOW={allow}")
+    found = [r for r in comm_matrix.routes(config, REPO) if r["id"] == "K-38"]
+    assert [(r["to_address"], r["ports"]) for r in found] == expected
+    assert all(r["from_network"] == "papaia-papaia-sandbox-egress" for r in found)
 
 
 def test_the_templates_folder_is_made_readable_for_the_server(tmp_path):

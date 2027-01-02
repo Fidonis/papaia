@@ -3,8 +3,8 @@
 rows by `sub`, mail or chat account, the identity provider's account and sessions through
 `svc-papaia-lifecycle`. The order of an erasure (sessions ended first, the account deleted
 last, `partial` with the account kept disabled when a step fails), the journal entries
-`core-chat` and `model-gateway`, and the reconciliation after it (GV-30 for the core
-services, by `sub`, chat account and mail).
+`core-chat`, `model-gateway` and `knowledge-base`, and the reconciliation after it (GV-30
+for the core services, by `sub`, chat account and mail).
 
 The three backends are simulated by FakeCore, which answers as the real paths do; the
 real paths are tested against their command lines (the chat database, the gateway's
@@ -22,7 +22,15 @@ from pathlib import Path
 import pytest
 import yaml
 
-from lib import doctor, lifecycle_account, model_gateway, model_usage, person, person_core
+from lib import (
+    core_journal,
+    doctor,
+    lifecycle_account,
+    model_gateway,
+    model_usage,
+    person,
+    person_core,
+)
 from lib import person_chat_ids as chat_ids
 from lib import person_request as pr
 from lib import realm_sync as rs
@@ -932,10 +940,11 @@ def test_the_export_holds_the_persons_own_documents_and_names_the_shared_ones(in
     assert part["data"]["grants"] == [{"collection": "projekte", "access": "read"}]
 
 
-def test_the_erasure_drops_the_own_collection_before_the_account_and_says_it_is_unjournaled(
+def test_the_erasure_drops_the_own_collection_before_the_account_and_journals_it(
     install, desk
 ):
     _with_rag(install)
+    assert core_journal.generate_override(install["config"], REPO) is not None
     core = FakeCore(account=True)
     report, _ = _run(install, desk, "erase", core)
 
@@ -946,17 +955,32 @@ def test_the_erasure_drops_the_own_collection_before_the_account_and_says_it_is_
     assert steps.index(("identity", "revoke")) < steps.index(("knowledge-base", "erase"))
     proof = {(p["module"], p["category"]): p for p in report.proof}
     assert proof[("knowledge-base", "personal_points")]["deleted"] == 1
-    assert proof[("knowledge-base", "personal_grants")]["journal"] == "off"
-    assert "#866" in person.render(report)
+    assert proof[("knowledge-base", "personal_grants")]["journal"] == "at_target"
+    assert "erasure journal of the search server" not in person.render(report)
+    # One entry, naming the person by HMAC only.
+    ref = hmac.new(install["key"], ANNA.encode(), hashlib.sha256).hexdigest()
+    lines = _journal(install, "knowledge-base")
+    assert [(e["kind"], e["subject_ref"]) for e in lines] == [("erase_subject", ref)]
+    assert ANNA not in json.dumps(lines)
     shared = {(r.module, r.entry): r for r in report.rows}[("core:rag", "qdrant-shared")]
     assert shared.reason.startswith("not erased")
-    # Without a journal entry the audit rows name neither a kind nor a seq of one.
     rows = tp._rows(install["config"])
     for row in rows:
         assert list(SUBMISSION.iter_errors(row)) == [], row
     erased = [r["detail"] for r in rows
               if r["catalog_id"] == "core.rag" and r["operation"] == "person.erase"]
-    assert erased and not any({"kind", "seq"} & set(d) for d in erased)
+    assert erased and all(d["kind"] == "erase_subject" and d["seq"] == 1 for d in erased)
+
+
+def test_an_erasure_no_journal_applies_yet_is_said_to_hold_the_search_server(install, desk):
+    """Before a `start` configured it: the entry is kept, the operator is told."""
+    _with_rag(install)
+    report, _ = _run(install, desk, "erase", FakeCore(account=True))
+
+    assert report.state == "done", person.render(report)
+    assert len(_journal(install, "knowledge-base")) == 1
+    assert "does not apply the erasure journal of the search server" in person.render(report)
+    assert "keeps the search server stopped" in person.render(report)
 
 
 def test_the_reconciliation_asks_the_search_server_again(install, desk):
@@ -1019,6 +1043,15 @@ def test_a_knowledge_base_answer_outside_its_shape_is_refused(install, output):
 def test_without_the_profile_rag_no_row_of_it(install, desk):
     report, _ = _run(install, desk, "export", FakeCore())
     assert not [r for r in report.rows if r.module == "core:rag"]
+
+
+def test_an_erasure_without_the_profile_rag_leaves_no_entry_for_the_search_server(install, desk):
+    """An entry would be due after a restore and hold a search server switched on later."""
+    report, _ = _run(install, desk, "erase", FakeCore(account=True))
+
+    assert report.state == "done", person.render(report)
+    assert _journal(install, "knowledge-base") == []
+    assert "search server" not in person.render(report)
 
 
 # ─────────────────────────────────────────────────────────────────────────
@@ -1267,6 +1300,104 @@ def test_the_chat_lookup_reads_only_and_answers_ids_and_mails(install):
     request = json.loads(script.splitlines()[0].removeprefix("const req = ").rstrip(";"))
     assert request["operation"] == "lookup" and request["actions"] == ["find"]
     assert "if (req.operation === 'lookup')" in script
+
+
+# ─────────────────────────────────────────────────────────────────────────
+# add-ons that declare no stored personal data (#1135)
+# ─────────────────────────────────────────────────────────────────────────
+
+_SETTINGS = {"api": 2, "module": "notes", "data": {"categories": [{"id": "runs"}]}}
+_ERASE_ACTION = {"person-erase": {"service": "notes-mcp", "args": ["person-erase"]}}
+
+
+def _undeclare(install, *, storage: bool | None = None, exposes: bool = True, **more) -> None:
+    """`notes` without `storage` (or with this value for `personal_data`), plus `more`."""
+    manifest = install["tmp"] / "addons" / "notes" / "papaia-app.yaml"
+    doc = yaml.safe_load(manifest.read_text(encoding="utf-8"))
+    entries = [{k: v for k, v in e.items() if k != "storage"} for e in doc.pop("exposes")]
+    if storage is not None:
+        entries = [{**e, "storage": {"personal_data": storage}} for e in entries]
+    if exposes:
+        doc["exposes"] = entries
+    manifest.write_text(yaml.safe_dump({**doc, **more}, allow_unicode=True), encoding="utf-8")
+
+
+def _not_asked(install) -> list[dict]:
+    return [r for r in tp._rows(install["config"]) if r["error_code"] == "not_asked"]
+
+
+@pytest.mark.parametrize("operation", ["export", "erase"])
+@pytest.mark.parametrize(("more", "sign"), [
+    ({"actions": _ERASE_ACTION}, "person-erase"),
+    ({"personal_settings": _SETTINGS}, "personal area"),
+    ({"personal_settings": _SETTINGS, "exposes": False}, "personal area"),
+    ({"personal_settings": _SETTINGS, "storage": False}, "personal area"),
+])
+def test_an_add_on_with_signs_of_personal_data_it_does_not_declare_leaves_the_request_partial(
+    install, desk, operation, more, sign
+):
+    _undeclare(install, **more)
+    core = FakeCore(account=True)
+    report, request = _run(install, desk, operation, core)
+
+    assert report.state == "partial", person.render(report)
+    assert pr.get(_gate(desk), request)["state"] == "partial"
+    # The others ran, the account waits.
+    assert report.modules["tasks"] == ("done" if operation == "erase" else "ok")
+    assert core.accounts != {}
+    (row,) = [r for r in report.rows if r.module == "notes"]
+    assert not row.included and sign in row.reason
+    text = person.render(report)
+    assert f"  not included  notes (add-on): {row.reason}" in text
+    (note,) = [n for n in report.notes if n.startswith("notes was not asked")]
+    assert ("account stays" in note) is (operation == "erase")
+    # What stays of the run on the host names it as well.
+    (audit,) = _not_asked(install)
+    assert audit["catalog_id"] == "notes" and audit["operation"] == f"person.{operation}"
+    assert audit["correlation_id"] == request and audit["result"] == "error"
+    assert list(SUBMISSION.iter_errors(audit)) == []
+
+
+@pytest.mark.parametrize("operation", ["export", "erase"])
+@pytest.mark.parametrize(("more", "says"), [
+    ({}, "declares no stored data"),
+    ({"exposes": False}, "declares no stored data"),
+    ({"storage": False}, "declares that it stores no personal data"),
+])
+def test_an_add_on_without_a_sign_of_personal_data_is_named_and_the_request_is_done(
+    install, desk, operation, more, says
+):
+    _undeclare(install, **more)
+    core = FakeCore(account=True)
+    report, _ = _run(install, desk, operation, core)
+
+    assert report.state == "done", person.render(report)
+    (row,) = [r for r in report.rows if r.module == "notes"]
+    assert not row.included and says in row.reason
+    if operation == "erase":
+        assert core.accounts == {}
+        # Not asked, so never counted as clean.
+        assert "  not checked   notes (add-on)" in person.render(report)
+    assert _not_asked(install) == []
+
+
+def test_the_archive_names_the_add_on_that_was_not_asked(install, desk):
+    _undeclare(install, personal_settings=_SETTINGS)
+    report, request = _run(install, desk, "export", FakeCore(account=True))
+    archive = _open_archive(report.archive, desk.passphrases[request])
+    index = json.loads(archive.read("index.json"))
+    (entry,) = [e for e in index["not_connected"] if e["module"] == "notes"]
+    assert "personal area" in entry["reason"]
+
+
+def test_the_install_warns_about_personal_data_without_a_declaration():
+    actions = {"actions": _ERASE_ACTION}
+    entry = {"id": "notes.store"}
+    assert "person-erase" in person.undeclared_warning({"exposes": [entry], **actions})
+    assert "personal area" in person.undeclared_warning({"personal_settings": _SETTINGS})
+    declared = {**entry, "storage": {"personal_data": True}}
+    assert person.undeclared_warning({"exposes": [declared, entry], **actions}) is None
+    assert person.undeclared_warning({"exposes": [entry]}) is None
 
 
 # ─────────────────────────────────────────────────────────────────────────

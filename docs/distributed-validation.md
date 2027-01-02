@@ -134,6 +134,34 @@ add-ons that need it.
       `deployment.yaml`, run `start`: the chat's host is removed from B's proxy, created on A's,
       and `topology firewall` lists `librechat:3080` from edge to internal again.
 
+## Third pass: an inference host from the gateway's node
+
+Run this pass on the installation of the first one, once with agentgateway and once with
+LiteLLM (`--model-gateway=litellm`), with a model server that only A may reach. Declare it in
+`PAPAIA_MODEL_TRUSTED_ENDPOINTS`, add overlay entries for a chat, an embedding and a rerank
+model ([model-gateway.md](model-gateway.md#an-inference-host-of-your-own)) and run `start`.
+
+- [ ] **Answers.** A chat, an embedding and a rerank request are answered by the model server.
+- [ ] **Firewall.** `topology firewall` lists the model server with A as the source. With only
+      that rule opened, and none from B, the requests still answer.
+- [ ] **Nothing else.** On A,
+      `docker exec <project>-papaia-egress-1 python3 -c "import urllib.request as u; u.build_opener(u.ProxyHandler({'https': 'http://egress-<gateway>:3128'})).open('https://example.org/', timeout=10)"`
+      fails with `403`, and the container's log holds the line `denied` with `not_allowed`.
+      From a container on A other than the gateway and the exit the name `egress-<gateway>`
+      does not resolve.
+- [ ] **Doctor.** With the model server stopped, `doctor` on B names it under
+      `model_endpoints`, as the answer of node A.
+- [ ] **Protected names.** With the model server declared at a private address, add a system to
+      `security/protected-hosts.yaml` by its address and by a name that B resolves and A does
+      not, and run `start`: the requests are refused (`denied` with `blocked_address` in the log
+      of the exit on A). With that system listed by its address only, and `start` again, they
+      answer.
+- [ ] **Company CA.** With a certificate of a company CA on the model server:
+      `setup --ca-bundle=FILE`, `start`, restart the gateway's container on A. The requests
+      answer and `doctor` passes.
+- [ ] **Removal.** With the declaration and the entries removed, `start` removes
+      `papaia-egress` from A.
+
 ## Report
 
 Post it as a comment on the validation issue.

@@ -250,9 +250,8 @@ Admin UI and with the entries of the overlay:
 
 **The overlay entry.** Add the model under the name the collection records, with
 `model_info.mode: embedding`. A model server outside the stack must be declared
-([model-gateway.md](model-gateway.md#an-inference-host-of-your-own); in a distributed
-installation only with LiteLLM on the controller node) and reachable over `https`, or over
-plain `http` at a private address of the LAN (below). For a model `bge-m3` that the Admin UI
+([model-gateway.md](model-gateway.md#an-inference-host-of-your-own)) and reachable over
+`https`, or over plain `http` at a private address of the LAN (below). For a model `bge-m3` that the Admin UI
 sent to a vLLM server:
 
 ```
@@ -710,7 +709,7 @@ document into the folder of an ingest job, and the job runs. The core wires it w
   refuses every token; the realm sync names the clients of confirmed, assigned pairings with
   their effects (`flow-engine` with `w` becomes `{"flow-engine": ["write"]}`) and takes a
   revoked one out on the same run. The list goes with the profile.
-- **Realm.** The naming register of the vendored kit 0.6.0 lists `papaia-manager-api`, so the
+- **Realm.** The naming register of the vendored kit 0.7.0 lists `papaia-manager-api`, so the
   realm sync keeps its bearer-only client and gives paired clients the exchange scope
   `aud-papaia-manager-api`.
 - **Network.** While a pairing of an add-on's client with the audience counts,

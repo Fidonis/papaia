@@ -14,6 +14,9 @@ a realm admin token or an account with write access to the Admin API for that.
 This module checks the declaration and the file; the realm sync checks ownership. Only
 EC P-256 (ES256) and RSA keys of at least 3072 bits (RS*/PS*) with `use: sig` pass, at
 most two keys (old and new during a rotation), no private member, no unknown member.
+
+A key file that is refused, whatever its fault, is a `ClientKeyError`. The realm sync then
+uses nothing of it: the client counts as having no key, and the rest of the realm is applied.
 """
 
 from __future__ import annotations
@@ -107,7 +110,8 @@ def _check_key(jwk: object, label: str) -> dict:
                 f"{label}: private key member {member}; the file may hold public keys only"
             )
     kty = jwk.get("kty")
-    if kty not in _MEMBERS:
+    # Only a string names a key type.
+    if not isinstance(kty, str) or kty not in _MEMBERS:
         raise ClientKeyError(f"{label}: kty must be EC or RSA")
     unknown = sorted(str(k) for k in set(jwk) - _MEMBERS[kty])
     if unknown:
@@ -118,6 +122,8 @@ def _check_key(jwk: object, label: str) -> dict:
     if not isinstance(kid, str) or not _KID_RE.match(kid):
         raise ClientKeyError(f"{label}: kid must be 1 to 128 characters of [A-Za-z0-9._:+/=-]")
     alg = jwk.get("alg")
+    if alg is not None and not isinstance(alg, str):
+        raise ClientKeyError(f"{label}: alg must be a string")
     if alg is not None and alg not in _ALGS[kty]:
         raise ClientKeyError(f"{label}: alg {alg} is not allowed for {kty} keys")
     if kty == "EC":
@@ -173,7 +179,8 @@ def _unsafe(st: os.stat_result, what: str) -> None:
 def read_jwks(folder: Path, relative: str, label: str) -> list[dict] | None:
     """The checked keys of `folder/relative`; None when the folder or the file is missing.
     No path component may be a symbolic link; the file and its folders must not be
-    writable by group or others (the file grants a client's sign-in)."""
+    writable by group or others (the file grants a client's sign-in). Every other fault of
+    the file or of what it holds is a ClientKeyError."""
     parts = relative.split("/")
     path = folder / relative
     flags = os.O_RDONLY | os.O_NOFOLLOW
@@ -181,30 +188,32 @@ def read_jwks(folder: Path, relative: str, label: str) -> list[dict] | None:
     try:
         try:
             fds.append(os.open(folder, flags | os.O_DIRECTORY))
-            _unsafe(os.fstat(fds[-1]), str(folder))
+            _unsafe(os.fstat(fds[-1]), f"{label}: {folder}")
             for part in parts[:-1]:
                 fds.append(os.open(part, flags | os.O_DIRECTORY, dir_fd=fds[-1]))
-                _unsafe(os.fstat(fds[-1]), f"{folder}/{part}")
-            fd = os.open(parts[-1], flags, dir_fd=fds[-1])
+                _unsafe(os.fstat(fds[-1]), f"{label}: {folder}/{part}")
+            # O_NONBLOCK: a named pipe is refused below instead of being waited for.
+            fds.append(os.open(parts[-1], flags | os.O_NONBLOCK, dir_fd=fds[-1]))
         except FileNotFoundError:
             return None
-        except OSError as exc:
-            raise ClientKeyError(
-                f"{label}: {path} cannot be opened safely: {exc.strerror}"
-            ) from None
-        with os.fdopen(fd, "rb") as fh:
-            st = os.fstat(fh.fileno())
-            if not stat.S_ISREG(st.st_mode):
-                raise ClientKeyError(f"{label}: {path} is not a regular file")
-            _unsafe(st, str(path))
-            if st.st_size > MAX_FILE_BYTES:
-                raise ClientKeyError(f"{label}: {path} is larger than {MAX_FILE_BYTES} bytes")
+        st = os.fstat(fds[-1])
+        # Before the descriptor is wrapped: that already fails for a directory.
+        if not stat.S_ISREG(st.st_mode):
+            raise ClientKeyError(f"{label}: {path} is not a regular file")
+        _unsafe(st, f"{label}: {path}")
+        if st.st_size > MAX_FILE_BYTES:
+            raise ClientKeyError(f"{label}: {path} is larger than {MAX_FILE_BYTES} bytes")
+        with os.fdopen(fds[-1], "rb", closefd=False) as fh:
             raw = fh.read(MAX_FILE_BYTES + 1)
+    except OSError as exc:
+        raise ClientKeyError(f"{label}: {path} cannot be opened safely: {exc.strerror}") from None
     finally:
-        for fd_ in fds:
-            os.close(fd_)
+        for fd in fds:
+            os.close(fd)
     try:
         doc = json.loads(raw.decode("utf-8"))
-    except (ValueError, UnicodeDecodeError):
-        raise ClientKeyError(f"{label}: {path} is not a JWK set (not valid JSON)") from None
+    except (ValueError, UnicodeDecodeError, RecursionError):
+        raise ClientKeyError(
+            f"{label}: {path} is not a JWK set (not valid JSON, or nested too deeply)"
+        ) from None
     return check_jwks(doc, f"{label}: {path}")

@@ -56,10 +56,21 @@ def print_model_location(config_dir: Path, repo_root: Path) -> None:
     print(f"  {MODEL_OUTSIDE_NOTICE}")
 
 
+# What the bundled Keycloak enforces for a tool server that reads preferences (ADR 0046);
+# an external provider has to be told to do the same.
+_PREFS_READER_LIMITS = (
+    "  a tool server: confidential, private_key_jwt with the public key of its add-on,",
+    "  no sign-in, service account or refresh token. Allow the exchange only for a",
+    "  person's token (with 'sid') that names the server and was issued to a chat or",
+    "  to a client paired with the server, and only to the audience 'papaia-prefs'.",
+)
+
+
 def _prefs_pairing_lines(config_dir: Path, repo_root: Path) -> list[str]:
     """One line per pairing with `papaia-prefs` in `security/pairings.yaml`, for the
     checklist of an external provider (Fidonis/papaia#448): the confirmed ones are on the
-    allow-list of prefs and need the token exchange in the provider; the others wait."""
+    allow-list of prefs and need the token exchange in the provider; the others wait.
+    A tool server that reads preferences is followed by the limits of its exchange."""
     from . import me_area, realm_sync  # both import the render path, which imports this
 
     try:
@@ -68,12 +79,15 @@ def _prefs_pairing_lines(config_dir: Path, repo_root: Path) -> list[str]:
     except (realm_sync.RealmSyncError, OSError) as exc:
         return [f"(the pairings cannot be read: {exc}; see 'papaia-ctl pairing list')"]
     lines = []
+    readers = register.prefs_readers()
     for pairing in sorted(pairings, key=lambda p: p.client):
         if pairing.audience != me_area.PREFS_AUDIENCE:
             continue
         effects = ",".join(pairing.effects)
         if pairing.confirmed:
             lines.append(f"token exchange '{pairing.client}' -> 'papaia-prefs' ({effects})")
+            if pairing.client in readers:
+                lines += _PREFS_READER_LIMITS
         else:
             lines.append(
                 f"'{pairing.client}' -> 'papaia-prefs' ({effects}) waits for its confirmation"
@@ -308,7 +322,7 @@ def _embedding_step(config_dir: Path, root: dict[str, str], model: str) -> list[
         ]
     lines = [
         "Give agentgateway an embedding model: declare one (type: embedding) in",
-        f"{config_dir / 'overlay' / model_file.MODELS_FILE}",
+        f"{config_dir / model_file.MODELS_FILE}",
         "or activate its line in the LocalAI models.txt, name it in",
         f"{model_gateway.DEFAULT_EMBED_VAR} in {config_dir / '.env'} and run",
         "'papaia-ctl start'. Nothing can be embedded or searched before that.",

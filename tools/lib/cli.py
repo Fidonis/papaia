@@ -41,6 +41,7 @@ from . import (
     addon_dropped_roles,
     addon_forget,
     addon_names,
+    addon_owner,
     audit,
     backup,
     backup_crypt,
@@ -410,9 +411,9 @@ _SWITCH_NOTE = (
     "Switching to agentgateway. LiteLLM keeps running beside it until "
     "'setup --enable-litellm=false', and '--model-gateway=litellm' switches back. "
     "agentgateway does not read what LiteLLM keeps in its database: models added in its "
-    "Admin UI ('papaia-ctl model-gateway migrate-report' lists them), keys made there, "
-    "teams, users, budgets and the usage history. It has no budgets, and its UI changes "
-    "no model."
+    "Admin UI and keys made there ('papaia-ctl model-gateway migrate-report --write' takes "
+    "them over where it can), teams, users, budgets and the usage history. It has no "
+    "budgets, and its UI changes no model."
 )
 _SWITCH_NOTE_DISTRIBUTED = (
     "Switching to agentgateway. A distributed installation does not run the two gateways "
@@ -1307,15 +1308,54 @@ def cmd_catalog_render(args: argparse.Namespace) -> int:
 
 def cmd_model_migrate_report(args: argparse.Namespace) -> int:
     """`papaia-ctl model-gateway migrate-report`: what LiteLLM holds in its database and
-    agentgateway does not read, on stdout (lib/model_migration.py). Changes nothing."""
-    from . import model_gateway, model_migration, model_routes
+    agentgateway does not read, on stdout (lib/model_migration.py). Changes nothing without
+    --write, which puts what can be taken over into the operator's model and key files."""
+    from . import model_file, model_gateway, model_migration, model_routes
 
+    config_dir, repo_root = Path(args.config_dir), Path(args.repo_root)
+    if args.declare_servers and not args.write:
+        print("ERROR: --declare-servers goes with --write", file=sys.stderr)
+        return 2
     try:
-        print(model_migration.report(
-            Path(args.config_dir), model_gateway.connect(Path(args.config_dir))), end="")
-    except (model_gateway.ModelGatewayError, model_routes.ModelRoutesError) as exc:
+        admin = model_gateway.connect(config_dir)
+        if args.write:
+            for line in model_migration.write(config_dir, repo_root, admin,
+                                              declare=args.declare_servers):
+                print(line)
+        else:
+            print(model_migration.report(config_dir, admin, repo_root), end="")
+    except (model_gateway.ModelGatewayError, model_routes.ModelRoutesError,
+            model_file.ModelFileError) as exc:
         print(f"ERROR: model gateway: {exc}", file=sys.stderr)
         return 1
+    return 0
+
+
+MODEL_GATEWAY_STAYS = 10
+
+
+def _ask_yes_no(question: str, default: bool) -> bool:
+    print(f"{question} [{'Y/n' if default else 'y/N'}] ", end="", file=sys.stderr, flush=True)
+    reply = sys.stdin.readline().strip().lower()
+    return default if not reply else reply in ("y", "yes", "j", "ja")
+
+
+def cmd_model_gateway_move(args: argparse.Namespace) -> int:
+    """The last step of `upgrade` (ADR 0057): the `setup` options that move the installation
+    to agentgateway on stdout, one a line; exit 10 when it stays. Questions and reasons go to
+    stderr."""
+    from . import model_gateway, model_migration
+
+    config_dir = Path(args.config_dir)
+    options = model_migration.move(
+        config_dir, Path(args.repo_root), args.from_version,
+        lambda: model_gateway.connect(config_dir),
+        ask=_ask_yes_no if args.ask else None,
+        say=lambda line: print(line, file=sys.stderr))
+    if options is None:
+        return MODEL_GATEWAY_STAYS
+    for option in options:
+        print(option)
     return 0
 
 
@@ -2486,6 +2526,19 @@ def cmd_npm_provision(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_module_tls_release(args: argparse.Namespace) -> int:
+    """Write the override of the platform certificates again and print `released` when it is
+    not needed any more (gen_override.generate_module_tls_override)."""
+    try:
+        path = gen_override.generate_module_tls_override(Path(args.config_dir))
+    except ValueError as exc:
+        print(f"ERROR: {exc}", file=sys.stderr)
+        return 2
+    if path is None:
+        print("released")
+    return 0
+
+
 def cmd_proxy_list(args: argparse.Namespace) -> int:
     """Host name -> internal target for every interface (lib/ingress.py): what an
     external proxy forwards, what the bundled proxy serves."""
@@ -2939,7 +2992,7 @@ def cmd_erasure_verify_plan(args: argparse.Namespace) -> int:
 
 def cmd_erasure_verify_finish(args: argparse.Namespace) -> int:
     """Compare, record, hold or lift the start gate; exit 0 clean, 1 findings, 2 not
-    every part checked."""
+    every part checked. After a restore 4 while the gate is held, 5 when it could not be."""
     from . import erasure_verify as ev
 
     config_dir, repo_root = Path(args.config_dir), Path(args.repo_root)
@@ -2950,6 +3003,8 @@ def cmd_erasure_verify_finish(args: argparse.Namespace) -> int:
         print(f"ERROR: {exc}", file=sys.stderr)
         return 2
     print(json.dumps(result, sort_keys=True) if args.json else ev.render(result))
+    if result["trigger"] is not None and result["hold"] in ("set", "kept", "failed"):
+        return ev.NOT_HELD if result["hold"] == "failed" else ev.HELD
     return int(result["exit_code"])
 
 
@@ -3663,7 +3718,14 @@ def cmd_restore_resolve(args: argparse.Namespace) -> int:
         selection = backup.resolve_selection(manifest, args.only) if args.only else None
         restored = (selection.artifacts if selection is not None
                     else backup.manifest_artifacts(manifest))
-        # Before the confirmation and before anything is touched.
+        # Before the confirmation and before anything is touched. In a distributed installation
+        # the volumes are on the nodes, which this host's Docker does not see.
+        if not topology.is_distributed(config_dir):
+            problem = addon_owner.restore_refusal(
+                config_dir, Path(args.repo_root), restored, whole=not args.only)
+            if problem:
+                print(f"ERROR: {problem}", file=sys.stderr)
+                return 2
         host_restore.check_request_log_can_be_erased(
             config_dir, Path(args.repo_root), restored, whole=not args.only)
         warnings.extend(host_restore.check_erased_stay_erased(
@@ -3729,10 +3791,12 @@ def cmd_erasure_probe(args: argparse.Namespace) -> int:
         entry, _warnings = backup.resolve_restore_point(backup_dir, args.restore_point)
         manifest = backup.read_manifest(backup.snapshot_path(backup_dir, entry))
         correlation_id = module_actions.env_correlation()
+        # The index entry stands in for a manifest that names no creation time.
+        manifest["created_at"] = manifest.get("created_at") or entry.get("created_at")
         result = host_restore.erasure_probe(
             config_dir, Path(args.repo_root), backup_dir,
             restore_point=str(entry.get("id")),
-            created_at=str(manifest.get("created_at") or entry.get("created_at") or ""),
+            manifest=manifest,
             correlation_id=correlation_id,
             addons=_addon_list(args.addons),
         )
@@ -3853,16 +3917,52 @@ def cmd_core_journal_images(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_core_journal_restore_services(args: argparse.Namespace) -> int:
+    """What a restore stops before it writes `--volume`, one line (lib/core_journal.py);
+    nothing for every other volume."""
+    print(" ".join(core_journal.restore_services(
+        Path(args.config_dir), Path(args.repo_root), args.volume)))
+    return 0
+
+
+def cmd_knowledge_journal(args: argparse.Namespace) -> int:
+    """The steps of `start` that apply the erasure journal of the search server
+    (lib/knowledge_journal.py): `script` prints what runs in its container, `begin` the
+    first request (nothing with an empty journal), `match` the second request from the
+    first answer, `row` the `erasure_replayed` line from the second one. Answers and
+    requests pass on standard input and output: they name persons. Exit 3 on any failure."""
+    # Here, not at the top: it needs papaia_kit, which a node does not have.
+    from . import knowledge_journal
+
+    config_dir = Path(args.config_dir)
+    try:
+        if args.step == "script":
+            print(knowledge_journal.SCRIPT)
+        elif args.step == "begin":
+            request = knowledge_journal.holders_request(config_dir)
+            if request is not None:
+                print(json.dumps(request))
+        elif args.step == "match":
+            found = knowledge_journal.answer(sys.stdin.read())
+            print(json.dumps(knowledge_journal.matched(config_dir, Path(args.repo_root), found)))
+        else:
+            print(knowledge_journal.replayed_row(sys.stdin.read(), args.cid or ""))
+    except knowledge_journal.KnowledgeJournalError as exc:
+        print(f"ERROR: {exc}", file=sys.stderr)
+        return 3
+    return 0
+
+
 def cmd_core_journal_unsupported(args: argparse.Namespace) -> int:
     """Exit 0 when the pinned papaia-work of this checkout keeps no erasure journal."""
     return int(core_journal.supported(Path(args.repo_root), core_journal.WORKPLACE))
 
 
 def cmd_core_journal_replays(args: argparse.Namespace) -> int:
-    """Exit 0 when a restore that writes the database of the workplace leaves its erasure
-    journal to be applied, 1 when nothing applies it."""
+    """Exit 0 when a restore that writes the database of the core module --module leaves
+    its erasure journal to be applied, 1 when nothing applies it."""
     due = core_journal.restore_due(Path(args.config_dir), Path(args.repo_root),
-                                   core_journal.WORKPLACE)  # fmt: skip
+                                   core_journal.module(args.module))  # fmt: skip
     return 0 if due else 1
 
 
@@ -5978,6 +6078,10 @@ def build_parser() -> argparse.ArgumentParser:
     p_names_check.add_argument("--name", required=True)
     p_names_check.set_defaults(func=cli_addon.cmd_addon_names_check)
 
+    p_open_values = sub.add_parser("addon-open-values")
+    p_open_values.add_argument("--name", required=True)
+    p_open_values.set_defaults(func=cli_addon.cmd_addon_open_values)
+
     p_account_folders = sub.add_parser("addon-account-folders")
     p_account_folders.add_argument("--name", required=True)
     p_account_folders.set_defaults(func=cli_addon.cmd_addon_account_folders)
@@ -6317,7 +6421,14 @@ def build_parser() -> argparse.ArgumentParser:
     p_model_keys.set_defaults(func=cmd_model_keys_sync)
 
     p_migrate_report = sub.add_parser("model-migrate-report")
+    p_migrate_report.add_argument("--write", action="store_true")
+    p_migrate_report.add_argument("--declare-servers", action="store_true")
     p_migrate_report.set_defaults(func=cmd_model_migrate_report)
+
+    p_gateway_move = sub.add_parser("model-gateway-move")
+    p_gateway_move.add_argument("--from", dest="from_version", required=True)
+    p_gateway_move.add_argument("--ask", action="store_true")
+    p_gateway_move.set_defaults(func=cmd_model_gateway_move)
 
     p_replay_chat = sub.add_parser("replay-chat-sync")
     p_replay_chat.set_defaults(func=cmd_replay_chat_sync)
@@ -6334,6 +6445,9 @@ def build_parser() -> argparse.ArgumentParser:
     p_npm = sub.add_parser("npm-provision")
     p_npm.add_argument("--profiles", default="")
     p_npm.set_defaults(func=cmd_npm_provision)
+
+    p_tls_release = sub.add_parser("module-tls-release")
+    p_tls_release.set_defaults(func=cmd_module_tls_release)
 
     p_secrets_rotate = sub.add_parser("secrets-rotate")
     p_secrets_rotate.add_argument("--target", required=True)
@@ -6540,6 +6654,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     p_addon_project = sub.add_parser("addon-project")
     p_addon_project.add_argument("--name", required=True)
+    p_addon_project.add_argument("--check", choices=("own", "install"))
     p_addon_project.set_defaults(func=cli_addon.cmd_addon_project)
 
     p_late_joins = sub.add_parser("addon-late-joins")
@@ -6758,10 +6873,20 @@ def build_parser() -> argparse.ArgumentParser:
     p_cj_plan.set_defaults(func=cmd_core_journal_plan)
     sub.add_parser("core-journal-blocked-services").set_defaults(
         func=cmd_core_journal_blocked_services)
-    sub.add_parser("core-journal-replays").set_defaults(func=cmd_core_journal_replays)
+    p_cj_replays = sub.add_parser("core-journal-replays")
+    p_cj_replays.add_argument("--module", choices=[m.name for m in core_journal.MODULES],
+                              default=core_journal.WORKPLACE.name)  # fmt: skip
+    p_cj_replays.set_defaults(func=cmd_core_journal_replays)
+    p_knowledge = sub.add_parser("knowledge-journal")
+    p_knowledge.add_argument("step", choices=["script", "begin", "match", "row"])
+    p_knowledge.add_argument("--cid", default=None)
+    p_knowledge.set_defaults(func=cmd_knowledge_journal)
     sub.add_parser("core-journal-unsupported").set_defaults(
         func=cmd_core_journal_unsupported)
     sub.add_parser("core-journal-images").set_defaults(func=cmd_core_journal_images)
+    p_cj_services = sub.add_parser("core-journal-restore-services")
+    p_cj_services.add_argument("--volume", required=True)
+    p_cj_services.set_defaults(func=cmd_core_journal_restore_services)
     p_cj_mark = sub.add_parser("core-journal-restore-mark")
     p_cj_mark.add_argument("--volume", required=True)
     p_cj_mark.add_argument("--trigger", choices=module_actions.TRIGGERS, required=True)

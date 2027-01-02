@@ -553,6 +553,13 @@ def generate_overrides(config_dir: Path, repo_root: Path | None = None) -> list[
         raise ValueError(f"rag: {exc}") from None
     if rag_net is not None:
         written.append(rag_net)
+    # The connection registry's own way to papaia-egress, and its closed route
+    # (lib/connect_network.py).
+    from . import connect_network
+
+    registry_net = connect_network.generate_override(config_dir)
+    if registry_net is not None:
+        written.append(registry_net)
     # papaia-audit behind papaia-egress while a SIEM target is set (lib/audit.py).
     siem = audit.generate_siem_override(config_dir)
     if siem is not None:
@@ -1658,12 +1665,18 @@ def generate_module_tls_override(config_dir: Path) -> Path | None:
     directory of the platform PKI under the `kritis` security profile (lib/module_tls.py):
     the proxy checks the module services against the platform CA, me-web,
     papaia-work-bff and work-web listen with their server certificates. Only for the
-    services whose profile runs on this host; removed under `standard`. ValueError for a
-    security profile that is not one."""
+    services whose profile runs on this host. Under `standard` the proxy alone keeps its
+    directory while a stored host of it names a file there (module_tls.edge_hosts_left);
+    otherwise the override is removed. ValueError for a security profile that is not one."""
     out_path = config_dir / "overrides" / module_tls.OVERRIDE
     root = common.parse_env_file(config_dir / ".env")
     profiles = {p.strip() for p in root.get("COMPOSE_PROFILES", "").split(",") if p.strip()}
-    override = module_tls.override(profiles) if module_tls.required(root) else None
+    if module_tls.required(root):
+        override = module_tls.override(profiles)
+    elif "nginx" in profiles and module_tls.edge_hosts_left(config_dir):
+        override = module_tls.edge_override()
+    else:
+        override = None
     if override is None:
         out_path.unlink(missing_ok=True)
         return None

@@ -208,6 +208,17 @@ def test_install_with_the_manifest_name_is_unchanged_and_silent(repo_root, confi
     assert "is the manifest of" not in err and "registered under a name" not in err
 
 
+def test_install_warns_about_personal_data_the_manifest_does_not_declare(
+    repo_root, config_dir, monkeypatch, capsys
+):
+    _setup(repo_root, config_dir)
+    monkeypatch.setattr(cli_addon.person, "undeclared_warning",
+                        lambda manifest: f"{manifest['name']} declares no stored personal data")
+
+    assert cmd_addon_install(_install_args(config_dir, repo_root)) == 0
+    assert "WARNING: addon 'paperless': paperless declares no stored" in capsys.readouterr().err
+
+
 def test_only_a_version_put_in_place_anew_is_checked_for_its_widgets(
     repo_root, config_dir, monkeypatch
 ):

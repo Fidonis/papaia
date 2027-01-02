@@ -30,6 +30,7 @@ such as 1.10.1 closes the range of the row before it (`>=1.10.0,<1.10.1`).
 | 1.14.0 | released | `>=1.14.0,<1.15.0` | 1..24 | `>=1.12.0,<1.13.0` | `>=0.3.0,<0.4.0` | `>=0.4.0,<0.5.0` | – | – | – | – | `>=3.0.0,<4.0.0` | `>=0.1.0,<0.2.0` | `>=3.0.0,<4.0.0` | `>=3.0.0,<4.0.0` | `>=0.1.0,<0.2.0` |
 | 1.15.0 | released | `>=1.15.0,<1.16.0` | 1..30 | `>=1.13.0,<1.14.0` | `>=0.4.0,<0.5.0` | `>=0.5.0,<0.6.0` | – | – | – | – | `>=3.0.0,<4.0.0` | `>=0.2.0,<0.3.0` | `>=3.0.0,<4.0.0` | `>=3.0.0,<4.0.0` | `>=0.1.0,<0.2.0` |
 | 1.16.0 | released | `>=1.16.0,<1.17.0` | 1..32 | `>=1.14.0,<1.15.0` | `>=0.5.0,<0.6.0` | `>=0.6.0,<0.7.0` | `>=0.3.0,<0.4.0` | – | `>=0.3.0,<0.4.0` | `>=0.2.0,<0.3.0` | `>=3.0.0,<4.0.0` | `>=0.3.0,<0.4.0` | `>=4.0.0,<5.0.0` | `>=4.0.0,<5.0.0` | `>=0.2.0,<0.3.0` |
+| 1.17.0 | candidate | `>=1.17.0,<1.18.0` | 1..34 | `>=1.14.0,<1.15.0` | `>=0.5.0,<0.6.0` | `>=0.6.0,<0.7.0` | `>=0.3.0,<0.4.0` | – | `>=0.3.0,<0.4.0` | `>=0.2.0,<0.3.0` | `>=3.0.0,<4.0.0` | `>=0.3.0,<0.4.0` | `>=4.0.0,<5.0.0` | `>=4.0.0,<5.0.0` | `>=0.2.0,<0.3.0` |
 
 Columns map to add-on names: Me `papaia-me`, Work `papaia-work`, Studio
 `papaia-studio`, Data `papaia-data`, Flow `papaia-flow`, Assistant `papaia-assist`, Paperless
@@ -184,7 +185,7 @@ these fields unchanged. CI (job "Kit release and suite kit versions") runs the c
 
 ```sh
 cd tools && uv run --locked --extra dev pk-check bom ../compat/suite-kit.yaml
-# bom: 10 modules (6 render kit UI), kit 0.6.0 may be combined
+# bom: 10 modules (6 render kit UI), kit 0.6.0, 0.7.0 may be combined
 ```
 
 Each entry with a kit also names the build it vendors in `kit_build` (version, commit and
@@ -198,7 +199,7 @@ dependency. Their entries carry neither `kit` nor `kit_build`, so the check abov
 them out (6 of the 8 repos besides the kit carry a kit).
 
 The core's entry names the release in `tools/kit.lock` (the tests check it). The core
-itself vendors kit 0.6.0, the release build of kit commit `a4323c7`; the files it copies
+itself vendors kit 0.7.0, the release build of kit commit `763c067`; the files it copies
 from it (contract schemas under
 `tools/schemas/kit/`, the naming register `tools/lib/names_register.json`) are written by
 `tools/kit_snapshot.py` from the vendored release and checked in the same CI job.
@@ -230,6 +231,13 @@ Kit 0.6.0 is `visual`: a sidebar that scrolls shows that more entries lie beyond
 so the modules of a suite that render kit UI move to it together. It registers the names
 the core carried itself before (`mcp-websearch`, `papaia-memory`, `memory-editor`,
 `rag-user`, `svc-flow-knowledge`).
+
+Kit 0.7.0 changes nothing kit UI renders, so a suite may combine it with 0.6.0 and no module
+has to move for its pages. It registers the names of `papaia-messenger`, which reserves the
+prefix `messenger`, and the service account `svc-flow-mail`. An approval in a module binds
+to the entry without `state` and `azp`, so a start or stop of an add-on no longer rests it.
+The catalog gains the optional `models[].target`, which a reader on an older kit refuses:
+the core does not write it.
 
 ### Verify a bill of materials
 

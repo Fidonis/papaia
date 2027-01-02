@@ -527,7 +527,7 @@ def map_finding(config_dir: Path, repo_root: Path) -> str | None:
     else:
         route = "<route>"
         said += ("it has no embedding route at all: declare a model (type: embedding) in "
-                 f"overlay/{model_file.MODELS_FILE}, ")
+                 f"{model_file.MODELS_FILE}, ")
     said += f"set {MAP_EMBED_VAR}={route} in {MAP_DIR}/.env and run 'papaia-ctl start'"
     if not inside:
         said += (f" ({'this' if routes else 'if the'} model is outside the installation"
@@ -1145,6 +1145,16 @@ def switch_check(config_dir: Path, repo_root: Path) -> tuple[list[str], list[str
             hosted_model.HostedModelError) as exc:
         raise AgentGatewayError(str(exc)) from None
     return lost, warnings
+
+
+def not_served(config_dir: Path, repo_root: Path) -> set[str]:
+    """The names of LiteLLM's rendered configuration agentgateway would not serve."""
+    translated = _translated(Path(config_dir), Path(repo_root))
+    if translated is None:
+        return set()
+    config, models, _ = translated
+    listed = {e.get("model_name") for e in config.get("model_list") or [] if isinstance(e, dict)}
+    return listed - {m["name"] for m in models}
 
 
 def way_out_networks(config_dir: Path, repo_root: Path) -> list[str]:

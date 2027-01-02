@@ -51,7 +51,8 @@ Container nach außen, „Host“ vom Docker-Host selbst. Weg: „Ausgang“ üb
 | K-34 | intern | `papaia-replay` | `papaia-replay-usage-net` | `agentgateway-db` | 5432/tcp | nach einer Wiederherstellung die Löschungen von Personen im Anfrageprotokoll | Profile `agentgateway` und `lifecycle` | wahlweise | – |
 | K-35 | intern | Rand | `papaia-net` | `agentgateway` | 15002/tcp | die nur lesende Verwaltungsoberfläche von agentgateway, hinter der Anmeldung des Realms, und, solange agentgateway die Module bedient, Modellaufrufe unter `/v1` mit einem Schlüssel | Profil `agentgateway` | wahlweise | – |
 | K-36 | intern | `agentgateway` | `papaia-net` | `keycloak` | 8443/tcp | Token-Austausch bei der Anmeldung an der Verwaltungsoberfläche (TLS) | Profil `agentgateway` | wahlweise | – |
-| K-37 | ausgehend | `mcp-sandbox` | `papaia-sandbox-egress` | die für Code freigegebenen Hosts | 443/tcp | Code eines Modells erreicht genau die gelisteten Hosts (`run_code_online`); was er bekommen hat, kann das Netz verlassen; weitere Ports stehen in `SANDBOX_NETWORK_ALLOW` | Profil `sandbox` mit gesetztem `SANDBOX_NETWORK_ALLOW` | wahlweise | Ausgang |
+| K-37 | ausgehend | `connect` (Verbindungsregister) | `papaia-egress-net` | Token-Endpunkt von Microsoft (`login.microsoftonline.com`) | 443/tcp | das Register löst die Tokens von Personen am Token-Endpunkt des Mandanten selbst ein | Profil `connect` und `CONNECT_M365_PERSONS=direct` | wahlweise | Ausgang |
+| K-38 | ausgehend | `mcp-sandbox` | `papaia-sandbox-egress` | die für Code freigegebenen Hosts | 443/tcp | Code eines Modells erreicht genau die gelisteten Hosts (`run_code_online`); was er bekommen hat, kann das Netz verlassen; weitere Ports stehen in `SANDBOX_NETWORK_ALLOW` | Profil `sandbox` mit gesetztem `SANDBOX_NETWORK_ALLOW` | wahlweise | Ausgang |
 
 Die Zeilen mit den Zielen dieser Installation (Adressen, Ports des Proxys, Mailserver,
 SIEM, Verzeichnis des vorgelagerten Anmeldedienstes) gibt `papaia-ctl topology firewall`
@@ -159,6 +160,9 @@ Bei diesen Zeilen gilt der Weg der Tabelle in dieser Version noch nicht:
 - K-10: SMTP lässt sich nicht durch `papaia-egress` leiten (nur CONNECT); das Mail-Relais
   sendet direkt.
 - K-16: Die Föderation läuft in dieser Version nicht über `papaia-egress`.
+- K-37: Das Verbindungsregister geht in dieser Version noch nicht durch `papaia-egress`:
+  Sein Netz behält den Weg nach außen, und das Image beachtet keine Proxy-Einstellung
+  ([The connection registry](../../egress.md#the-connection-registry)).
 
 ## Ausgangsliste
 
@@ -175,11 +179,12 @@ Container mit eigenem Weg, sondern über den Host oder über `papaia-net`.
 | SIEM | K-11 | sobald ein Ziel eingetragen ist | ja, ohne Ziel |
 | SQL Server des Betreibers | K-14 | Data mit SQL-Quelle | ja, ohne SQL-Quelle |
 | Vorgelagerter Anmeldedienst | K-16, K-17 | Föderation | ja, ohne Föderation |
+| Token-Endpunkt von Microsoft (`login.microsoftonline.com`) | K-37 | Profil `connect` mit `CONNECT_M365_PERSONS=direct` | ja, ohne direkte Anbindung der Personen an Microsoft 365 |
 | Unternehmensproxy | K-18 | `PAPAIA_EGRESS_UPSTREAM_PROXY` ist gesetzt | ja |
 | Modellserver außerhalb der Installation | K-20 | Profil `small-no-model` oder `large`, oder eine eigene Modellroute | nein, nur durch Wechsel auf `small` mit lokalem Modell |
 | Modellquellen (`huggingface.co`) | keine; Einrichtungscontainer `localai-model-init` und `speaches-model-init` | erster Start mit lokalem Modell oder Sprache | ja, Volumes `localai-models` bzw. `speaches-hf-cache` vorbefüllen |
 | Websuche (Ziele von SearXNG und Firecrawl) | keine; Profil `web-search` | nur mit Websuche; den Suchtext erhalten die externen Suchmaschinen | ja, Profil aus |
-| Hosts für die Code-Sandbox | K-37 | nur mit `SANDBOX_NETWORK_ALLOW`; Code kann an sie senden, was er bekommen hat | ja, Variable leer lassen (Vorgabe) |
+| Hosts für die Code-Sandbox | K-38 | nur mit `SANDBOX_NETWORK_ALLOW`; Code kann an sie senden, was er bekommen hat | ja, Variable leer lassen (Vorgabe) |
 | Let's Encrypt (ACME) | keine; der Rand | nur, wenn im Rand ein Let's-Encrypt-Zertifikat angelegt ist | ja, Zertifikat `internal` oder eigenes Bündel (Frage 3 von `setup`) |
 
 **Eigener Inferenz-Host.** Ein Modellserver im Firmennetz, etwa ein GPU-Rechner, ist als
@@ -191,10 +196,36 @@ PAPAIA_MODEL_TRUSTED_ENDPOINTS=https://inference.example.lan:8443
 ```
 
 Grundsätzlich `https`; der Weg führt über `papaia-egress` (K-20). In einer verteilten
-Installation geht das nur, solange LiteLLM auf dem Controller-Node läuft, auf dem auch
-`papaia-egress` läuft; `papaia-ctl topology firewall` nennt die Verbindung dann vom Controller
-zum Modellserver. Läuft LiteLLM auf einem anderen Node (so in den Vorlagen `dmz-split` und
-`dmz-edge`), lehnt das Rendern die Route ab.
+Installation beginnt er auf dem Node des Modellgateways. Läuft das Gateway nicht auf dem
+Controller-Node (so in den Vorlagen `dmz-split` und `dmz-edge`), bekommt sein Node ein eigenes
+`papaia-egress`. Dieses lässt nur das Gateway hinaus, und nur zu den erklärten Hosts. Die
+geschützten Hosts bleiben auch dort gesperrt, der Unternehmensproxy gilt wie auf dem
+Controller, und eine Quelle eines Add-ons oder eines anderen Dienstes kennt es nicht.
+`papaia-ctl topology firewall` nennt die Verbindung dann von diesem Node; von ihm aus muss die
+Firewall sie zulassen. Nach einer Änderung an den erklärten Hosts, den geschützten Hosts oder
+dem Unternehmensproxy bekommt der Node die neue Konfiguration mit `papaia-ctl start`. Nach dem
+Import einer Firmen-CA (`papaia-ctl setup --ca-bundle=DATEI`) und `start` ist zusätzlich der
+Container des Gateways dort neu zu starten. Die Audit-Zeilen dieses Ausgangs stehen im
+Protokoll seines Containers auf dem Node.
+
+Der Node löst die Namen in `security/protected-hosts.yaml` selbst auf, und jeder davon muss
+sich dort auflösen lassen: Solange einer fehlt, öffnet der Ausgang dort keinen privaten Bereich
+und weist jeden Inferenz-Host mit privater Adresse ab (`blocked_address`). Ein System, das der
+Node nicht auflösen kann, nur mit seinen Adressen eintragen; die Datei gilt für beide Ausgänge,
+also erkennt dann auch der Controller dieses System nur an der Adresse. Die übrigen Systeme mit
+Namen und Adressen eintragen, denn ein Name kann sich auf dem Node anders auflösen. Auch die
+eigenen Adressen des Nodes als geschützte Hosts eintragen: seine LAN-Adresse, seine öffentliche
+Adresse und die Gateways seiner Docker-Netze. Von sich aus sperrt der Ausgang nur seine eigenen
+Gateways. Eine geschützte Adresse ist auf jedem Port gesperrt, ein Modellserver auf dem Node
+selbst lässt sich also nicht unter ihr erklären.
+
+Soll der Ausgang von einem Node verschwinden, zuerst die Route entfernen (oder das Gateway
+verlegen), dann `papaia-ctl start`, und erst danach `papaia-ctl stop --clean-up` oder
+`papaia-ctl node remove NAME`. In der anderen Reihenfolge kann er dort weiterlaufen: `stop`
+richtet sich nach der gerenderten Route, und einen entfernten Node erreicht kein Befehl mehr.
+
+`papaia-ctl doctor` prüft die erklärten Hosts von diesem Node aus und zeigt das Ergebnis unter
+`model_endpoints` mit dem Namen des Nodes.
 Ein Server im LAN ohne TLS lässt sich mit `http://` erklären, aber nur mit einer
 privaten IP-Adresse (`10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16`, `fc00::/7`), nicht mit
 einem Namen, etwa `PAPAIA_MODEL_TRUSTED_ENDPOINTS=http://10.20.0.15:8080`. Eine solche Route
@@ -217,6 +248,36 @@ werden abgewiesen, außer zu den Modelldiensten des Stacks, zum Identitätsanbie
 (`model_info.papaia_max_class`, sonst `PAPAIA_MODEL_MAX_CLASS`, sonst `internal`); mit der
 Erklärung des Hosts verantwortet der Betreiber, was dorthin geht. Alle Einzelheiten:
 [model-gateway.md](../../model-gateway.md#an-inference-host-of-your-own).
+
+**Hosts eines Add-ons, die von der Installation abhängen.** Manche Add-ons erreichen Hosts, deren
+Name von der Installation abhängt (etwa `<mandant>.sharepoint.com`); ins Manifest passen sie nicht.
+Das Add-on erklärt dann unter `networks.egress.operator_hosts` einen Rahmen (`"*.sharepoint.com"`:
+genau ein Namensteil unterhalb eines Suffixes aus mindestens zwei Teilen), und der Betreiber trägt
+die genauen Hosts in `$PAPAIA_CONFIG_DIR/security/egress-operator-hosts.yaml` ein:
+
+```yaml
+- name: contoso
+  hosts: [contoso.sharepoint.com, contoso-my.sharepoint.com]
+  addons: [mein-addon]
+```
+
+Die Hosts gelten nur für die genannten Add-ons, nur auf Port 443, klein geschrieben, ohne
+Wildcard, Adresse, Port und Schema. Ohne Rahmen im Manifest bekommt ein Add-on keinen solchen
+Host; ein Host außerhalb des Rahmens bricht das Rendern mit einer Meldung ab, die Datei, Eintrag,
+Host und Add-on nennt. Ein geschützter Host (`security/protected-hosts.yaml`) wird nicht in die
+Liste aufgenommen; das Rendern meldet ihn und läuft weiter, damit die Schutzliste den Ausgang
+erreicht. Nach der Änderung `papaia-ctl start` (oder ein beliebiger `addon`-Befehl) ausführen und
+prüfen, dass der Befehl durchläuft. Der Ausgang prüft die
+Adressen hinter jedem Namen wie sonst; interne Adressen bleiben gesperrt, bis der Betreiber den
+Bereich freigibt. Ausnahme wie bei jedem erlaubten Namen: Mit Unternehmensproxy geht ein Name,
+der im Stack nicht auflöst, nur nach dem Namen geprüft an den Unternehmensproxy weiter. Namen,
+die auf eine Zahl enden (`127.1`), sind nicht zulässig. Ein Fehler in der Datei oder im Rahmen
+eines Add-ons bricht das Rendern ab. Bis er behoben ist, bleiben die zuletzt gerenderte
+Konfiguration und die Anbindungen in Kraft: **Ein aus der Datei entfernter Host bleibt so lange
+erreichbar.** `addon install`, `addon upgrade` und `addon rollback` lehnen eine Version, deren
+Rahmen einen eingetragenen Host nicht umfasst, ab, bevor sich etwas ändert. Ein Add-on-Name, der
+nicht installiert ist (meist ein Tippfehler), wird beim Rendern gemeldet und übersprungen. Ein
+Add-on, das den Rahmen erklärt, verlangt `requires.addon_api: [33]` und keine ältere Generation. Einzelheiten: [egress.md](../../egress.md#operator-hosts-operators).
 
 Prüfen lässt sich die Liste mit einem Mitschnitt am Ausgang des Hosts (zum Beispiel
 `tcpdump` auf der Schnittstelle nach außen) über einen Arbeitstag: Jede Verbindung muss zu

@@ -501,6 +501,8 @@ git() {
 py_cli() {
     case "$1" in
         image-trust-anchor) echo "@TRUSTED@"; return ;;
+        # The model gateway stays as it is (lib/model_migration.py).
+        model-gateway-move) return 10 ;;
         new-correlation-id) echo "@CORRELATION@"; return ;;
         # No unfinished staged upgrade: no restore point to keep. `moved` answers for the
         # add-ons of the stage plan, here the one with a new checkout.

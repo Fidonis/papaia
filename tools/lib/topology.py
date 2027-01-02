@@ -350,6 +350,9 @@ AGENTGATEWAY_SERVICE = gateway_address.AGENTGATEWAY
 # The processor of the memory behind agentgateway: it runs on the gateway's node while the
 # memory is part of the installation.
 MEMORY_PROCESSOR_PROFILE = "papaia-memory-gateway"
+# The single exit. It runs on the controller, and a second time on the node of a model
+# gateway that is away from it and behind the exit (`exit_node`, docs/adr/0059).
+EGRESS_SERVICE = "egress"
 
 # The bundled reverse proxy. Its profile, not the `nginx` service, says whether it runs.
 PROXY_PROFILE = "nginx"
@@ -377,6 +380,8 @@ CORE_OVERRIDES = (
     "docker-compose.sandbox.override.yml",
     # The networks of the profile rag (lib/rag_network.py).
     "docker-compose.rag-net.override.yml",
+    # The registry's way to papaia-egress (lib/connect_network.py).
+    "docker-compose.connect-net.override.yml",
     "docker-compose.knowledge-map-telemetry.override.yml",
 )
 
@@ -1590,7 +1595,7 @@ def _agentgateway_override(config_dir: Path) -> dict:
 
 # Entries of that override that only make sense where the gateway runs: they join a service
 # to a network the gateway or its database is on.
-_BESIDE_GATEWAY = ("papaia-memory", "papaia-replay")
+_BESIDE_GATEWAY = ("papaia-memory", "papaia-replay", "papaia-egress")
 AGENTGATEWAY_NODE_OVERRIDE = "docker-compose.agentgateway.override.yml"
 
 
@@ -1662,6 +1667,10 @@ class NodeBundle:
     manifest: dict
 
 
+# The directory papaia-egress mounts (src/infra/egress/docker-compose.yml).
+_EXIT_DIR = "infra/egress"
+
+
 def _render_dirs() -> set[str]:
     # The proxy's gate secret is written by `setup` on the controller and travels with
     # the proxy to its node; it is not state the proxy keeps.
@@ -1694,7 +1703,7 @@ def project_node(
 ) -> NodeBundle:
     """Write one node's bundle. Replaces whatever bundle the node had."""
     active = active_services(cluster_profiles)
-    services = topo.services_on(node.name, active)
+    services = node_services(config_dir, topo, node.name, active)
     profiles = [p for p in cluster_profiles if service_of_profile(p) in services]
     profiles += [p for p in extra_profiles or [] if p not in profiles]
     # The profile `memory` is the controller's, the processor runs next to the gateway.
@@ -1761,11 +1770,14 @@ def project_node(
 
     # --- rendered configuration and certificates -------------------------
     controller = node.name == topo.controller
+    # The exit of a model gateway on a node of its own: its configuration is a part of the
+    # controller's (`_exit_config`), neither state of the node nor a copy of the directory.
+    own_exit = not controller and EGRESS_SERVICE in services
     render_dirs = _render_dirs()
     state_dirs: list[str] = []
     for service in own:
         for rel in service.config_mounts():
-            if rel in ("", "certs"):
+            if rel in ("", "certs") or (own_exit and rel == _EXIT_DIR):
                 continue
             source = config_dir / rel
             # pki/core/<service>: the certificates `pki-issue` writes on the controller. They
@@ -1782,6 +1794,9 @@ def project_node(
     if not controller and any(s.name == replay_access.SERVICE for s in own):
         replay_access.write_node_files(staging, set(cluster_profiles))
     certs = ["local-ca.crt"] + [c for name in services for c in CATALOGUE[name].certs]
+    if own_exit:
+        # The gateway there verifies a declared inference host against the trust bundle.
+        certs.append("trust/ca-bundle.pem")
     for cert in certs:
         source = config_dir / "certs" / cert
         if source.is_file():
@@ -1793,9 +1808,9 @@ def project_node(
         if source.is_file():
             _copy_path(source, staging / "overrides" / name)
     # LiteLLM behind papaia-egress while a declared inference host is a route
-    # (lib/hosted_model.py). The override changes both services, so it goes only to the
-    # controller, and only while LiteLLM runs there.
-    if controller and hosted_model.SERVICE in services:
+    # (lib/hosted_model.py). The override changes both services, so it goes to the node of
+    # LiteLLM, which runs an exit of its own where that is not the controller.
+    if hosted_model.SERVICE in services:
         source = hosted_model.override_path(config_dir)
         if source.is_file():
             _copy_path(source, staging / "overrides" / source.name)
@@ -1901,29 +1916,65 @@ def require_file_modes(config_dir: Path) -> None:
         )
 
 
-def _require_gateway_behind_exit(config_dir: Path, topo: Topology, profiles: list[str]) -> None:
-    """While the model gateway is rendered with a route outside the stack, it stays on the
-    controller: what puts it behind papaia-egress goes to no other node (project_node). The
-    render refuses such a placement (lib/hosted_model.py); a projection without a render
-    (`node add`, `addon start`, a restore) must not hand the route to another node either."""
+def exit_node(config_dir: Path, topo: Topology, active: list[str]) -> str | None:
+    """The node other than the controller that runs a papaia-egress of its own: that of the
+    model gateway while its rendered configuration puts it behind the exit, which is while
+    a declared inference host is a route (lib/hosted_model.py). None otherwise."""
     from . import egress  # local: egress builds on this module
 
-    active = active_services(profiles)
-    for gateway, label, behind in (
-        (LITELLM_SERVICE, "LiteLLM",
-         lambda: hosted_model.override_path(config_dir).is_file()),
-        (AGENTGATEWAY_SERVICE, "agentgateway",
+    if EGRESS_SERVICE not in active:
+        return None
+    for gateway, behind in (
+        (LITELLM_SERVICE, lambda: hosted_model.override_path(config_dir).is_file()),
+        (AGENTGATEWAY_SERVICE,
          lambda: egress.SERVICE in (_agentgateway_override(config_dir).get("services") or {})),
     ):
-        node = topo.node_of(gateway)
-        if node != topo.controller and gateway in active and behind():
-            raise TopologyError(
-                f"{label} is rendered with a model route outside the stack, which needs it on"
-                f" the controller node '{topo.controller}', where papaia-egress runs; this"
-                f" topology places it on node '{node}'. No node bundle was written: move"
-                f" {label} back, or remove the route and run 'papaia-ctl render'"
-                " (docs/model-gateway.md)"
-            )
+        if gateway in active and topo.node_of(gateway) != topo.controller and behind():
+            return topo.node_of(gateway)
+    return None
+
+
+def node_services(config_dir: Path, topo: Topology, node: str, active: list[str]) -> list[str]:
+    """What runs on `node`: the services the topology places there, and papaia-egress on
+    the `exit_node`."""
+    placed = topo.services_on(node, active)
+    if node != exit_node(config_dir, topo, active):
+        return placed
+    return [service for service in active if service in placed or service == EGRESS_SERVICE]
+
+
+def _exit_config(config_dir: Path, gateway: str) -> dict:
+    """What the papaia-egress on the gateway's node is given of the configuration `render`
+    wrote: the source of `gateway`, the protected hosts and the corporate proxy, and no
+    other source. The other sources are the controller's."""
+    from . import egress  # local: egress builds on this module
+
+    path = config_dir / egress.CONFIG_FILE
+    try:
+        config = json.loads(path.read_text(encoding="utf-8"))
+        config["sources"] = [s for s in config["sources"] if s["name"] == gateway]
+    except (OSError, ValueError, KeyError, TypeError) as exc:
+        raise TopologyError(
+            f"the node of the model gateway needs {path}, which is missing or unreadable"
+            f" ({type(exc).__name__}). No node bundle was written; run 'papaia-ctl render'"
+        ) from exc
+    if not config["sources"]:
+        raise TopologyError(
+            f"{path} has no source for {gateway}, whose node needs it. No node bundle was"
+            " written; run 'papaia-ctl render'"
+        )
+    return config
+
+
+def _write_exit(config_dir: Path, staging: Path, config: dict) -> None:
+    """The files of the exit on the gateway's node, the corporate proxy's password file
+    (mode 0600, kept by the copy) while that proxy names a user."""
+    from . import egress  # local: egress builds on this module
+
+    common.atomic_write(staging / egress.CONFIG_FILE, json.dumps(config, indent=2) + "\n")
+    if (config.get("upstream") or {}).get("user"):
+        _copy_path(config_dir / egress.UPSTREAM_PASSWORD_FILE,
+                   staging / egress.UPSTREAM_PASSWORD_FILE)
 
 
 def project(config_dir: Path, repo_root: Path, topo: Topology) -> list[NodeBundle]:
@@ -1940,7 +1991,17 @@ def project(config_dir: Path, repo_root: Path, topo: Topology) -> list[NodeBundl
     tree = envtree.load_config_dir_tree(config_dir, repo_root)
     seed = envtree.load_seed_tree(repo_root)
     cluster = [p for p in tree.get("", {}).get("COMPOSE_PROFILES", "").split(",") if p]
-    _require_gateway_behind_exit(config_dir, topo, cluster)
+    # The exit of a model gateway away from the controller: read before any bundle is
+    # written, so a configuration that cannot serve it stops the whole projection.
+    active = active_services(cluster)
+    away = exit_node(config_dir, topo, active)
+    exit_config = None
+    if away is not None:
+        gateway_name = next(
+            source for profile, source in hosted_model.GATEWAY_SOURCES
+            if profile in topo.services_on(away, active)
+        )
+        exit_config = _exit_config(config_dir, gateway_name)
     env = validation_env(config_dir, repo_root)
     link_plan = link.plan(topo, cluster, env)
     # The gateway is no service of the core project, so the mirror override leaves it
@@ -1960,6 +2021,8 @@ def project(config_dir: Path, repo_root: Path, topo: Topology) -> list[NodeBundl
             link.write_node_files(staging, config_dir, link_plan, node, bundle_root, gateway)
             if node.name in hosts:
                 proxies.write_assignment(staging, hosts[node.name])
+            if exit_config is not None and node.name == away:
+                _write_exit(config_dir, staging, exit_config)
 
         return write
 

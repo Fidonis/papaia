@@ -731,7 +731,8 @@ def _trust(request: dict, env: dict[str, str]) -> tuple[dict[str, str], list[str
     for value in wanted:
         origin = _origin(value)
         known = {_origin(v) for v in [*current, *added]}
-        if origin is None or urlsplit(value).path not in ("", "/"):
+        if (origin is None or "," in value or len(value.split()) != 1
+                or urlsplit(value).path not in ("", "/")):
             raise _refuse("invalid_field", "trust takes https://host[:port] or "
                           "http://address[:port]", field_="trust")
         if origin not in known:
@@ -815,8 +816,9 @@ def _class_problems(items: Mapping[str, dict], changed: set[str], config: dict) 
         if wanted and granted and model_routes.rank(granted) < model_routes.rank(wanted):
             found.append(_error(
                 "class_not_allowed",
-                f"the route of {name} takes at most '{granted}', not '{wanted}': plain http "
-                "and a hosted test model carry no higher class", entry=name, field_="class"))
+                f"the route of {name} takes at most '{granted}', not '{wanted}': plain http, "
+                f"a hosted test model and a name {model_routes.DATABASE_VAR} declares carry no "
+                "higher class", entry=name, field_="class"))
     return found
 
 
@@ -847,9 +849,10 @@ def _default_problems(plan: Plan, request: dict, env: Mapping[str, str], config:
 
 
 def plan_change(config_dir: Path, repo_root: Path, request: dict,
-                provider_key: str | None) -> Plan:
+                provider_key: str | None, *, take_over: bool = False) -> Plan:
     """What `request` would write, checked with the rules of the render. Raises Refused with
-    every problem found; writes nothing into the configuration directory."""
+    every problem found; writes nothing into the configuration directory. `take_over` is for
+    models that are taken over from LiteLLM's database (lib/model_migration.py) alone."""
     if request["revision"] != revision(config_dir):
         raise _refuse("revision_conflict", "the models were changed meanwhile; load them again")
     plan = Plan()
@@ -951,6 +954,21 @@ def plan_change(config_dir: Path, repo_root: Path, request: dict,
         items += [final[n] for n in final if n not in old]
         plan.models_text, plan.comments_lost = edited_models(
             None if raw is None else raw.decode("utf-8"), items, changed)
+
+    pairs = [p.strip() for p in env.get(model_routes.DATABASE_VAR, "").split(",") if p.strip()]
+    listed = {p.partition("=")[0].strip() for p in pairs}
+    added_names = [c["name"] for c in plan.changes if c["action"] == "add"]
+    if not take_over and listed.intersection(added_names):
+        raise Refused([_error(
+            "name_taken", f"{model_routes.DATABASE_VAR} in the root .env names {n} as a model "
+            "of LiteLLM's database; 'papaia-ctl model-gateway migrate-report --write' takes it "
+            "over", entry=n, field_="name") for n in added_names if n in listed])
+    if take_over:
+        # Declared as well, with the highest class a database model takes, until the operator
+        # has deleted the model in LiteLLM and removes the name.
+        new = [f"{n}={model_routes.DATABASE_CEILING}" for n in added_names if n not in listed]
+        if new:
+            plan.env[model_routes.DATABASE_VAR] = ",".join([*pairs, *new])
 
     for key, value in request.get("defaults", {}).items():
         if env.get(DEFAULTS[key], "").strip() != value.strip():
@@ -1097,27 +1115,35 @@ def _write(config_dir: Path, plan: Plan, change: str) -> None:
             "after": _digest(after)},
         "env": replaced,
     }))
+    # The model file comes after the server and the key it names, the defaults after the
+    # model they name.
+    defaults = {k: v for k, v in plan.env.items() if k in DEFAULTS.values()}
+    first = {k: v for k, v in plan.env.items() if k not in defaults}
+    if first:
+        common.write_env_file(config_dir / ".env", first)
     if plan.keys:
         common.write_env_file(config_dir / hosted_model.LITELLM_ENV, plan.keys)
     if after is not None:
         _put_models(config_dir, after)
-    if plan.env:
-        common.write_env_file(config_dir / ".env", plan.env)
+    if defaults:
+        common.write_env_file(config_dir / ".env", defaults)
     config_owner.give_back(config_dir, (model_file.FOLDER,))
 
 
-def check(config_dir: Path, repo_root: Path, request: dict, provider_key: str | None) -> dict:
-    return result("checked", plan_change(config_dir, repo_root, request, provider_key))
+def check(config_dir: Path, repo_root: Path, request: dict, provider_key: str | None, *,
+          take_over: bool = False) -> dict:
+    return result("checked", plan_change(
+        config_dir, repo_root, request, provider_key, take_over=take_over))
 
 
 def apply(config_dir: Path, repo_root: Path, request: dict, person: str,
-          provider_key: str | None) -> dict:
+          provider_key: str | None, *, take_over: bool = False) -> dict:
     check_person(person)
     with _locked(config_dir):
         if _pending(config_dir) is not None:
             raise _refuse("change_pending", "a change waits for a second person; approve or "
                           "reject it first")
-        plan = plan_change(config_dir, repo_root, request, provider_key)
+        plan = plan_change(config_dir, repo_root, request, provider_key, take_over=take_over)
         if plan.empty:
             return result("unchanged", plan)
         change = rs.new_correlation_id()
@@ -1131,7 +1157,7 @@ def apply(config_dir: Path, repo_root: Path, request: dict, person: str,
                 "requested_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
                 "changes": plan.changes, "defaults": request.get("defaults", {}),
                 "trust": plan.trust_added, "new_key": bool(plan.keys),
-                "request": request, "key": provider_key,
+                "request": request, "key": provider_key, "take_over": take_over,
             }, default=_json_number))
             _record(log, "model_request", "model_change", change)
         return result("pending", plan, change)
@@ -1139,7 +1165,7 @@ def apply(config_dir: Path, repo_root: Path, request: dict, person: str,
 
 def _json_number(value: object) -> object:
     if isinstance(value, Decimal):
-        return str(value)
+        return format(value.normalize(), "f")  # as a price is read back: no exponent
     raise TypeError(type(value).__name__)
 
 
@@ -1163,7 +1189,8 @@ def approve(config_dir: Path, repo_root: Path, change: str, person: str) -> dict
                 _record(log, "model_reject", "model_change", change)
                 raise _refuse("revision_conflict", "the models were changed meanwhile; the "
                               "waiting change was dropped, enter it again")
-            plan = plan_change(config_dir, repo_root, pending["request"], pending.get("key"))
+            plan = plan_change(config_dir, repo_root, pending["request"], pending.get("key"),
+                               take_over=pending.get("take_over") is True)
             _record(log, "model_approve", "model_change", change)
             _write(config_dir, plan, change)
             (config_dir / PENDING_FILE).unlink()
