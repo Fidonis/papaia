@@ -549,7 +549,7 @@ within = "execute"
 subject = "subprocess.Popen"
 input = "isolated-execution"
 isolated_service = "papaia-sandbox-executor"
-reason = "Starts the runner of one job from an argument list without a shell: the interpreter of the image, fixed options and the path of runner.py next to this file. No value of a person, a model or a job is in the argument list or in the environment (fixed literals; a run with network gets fixed proxy addresses on the loopback); the settings of the run and the submitted code go in on standard input."
+reason = "Starts the runner of one job from an argument list without a shell: the interpreter of the image, fixed options and the path of runner.py next to this file. No value of a person, a model or a job is in the argument list or in the environment (fixed literals; a run with network gets fixed proxy addresses on the loopback); the settings of the run and the submitted code, or for a document job the document request, go in on standard input."
 expires = 2027-05-20
 approved_by = "core maintainers; countersigned by the security officer (ISB, Fidonis GmbH), 2027-01-02"
 
