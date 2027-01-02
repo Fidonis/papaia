@@ -10,12 +10,15 @@
 # (contract/conformance.md, "Exception list").
 #
 # `input` says where the excepted value comes from: `fixed` (literals of this
-# repository and values the code derives from them) or `operator-config` (the
+# repository and values the code derives from them), `operator-config` (the
 # configuration of the installation and the arguments the operator passes to
-# papaia-ctl). A value a person, an event or a model feeds at runtime is never
-# excepted. None of the excepted calls uses a shell for a value: every command is an
-# argument list, and the two `sh -c` scripts are literals that take their one value
-# through an environment variable or a path fixed in the code.
+# papaia-ctl) or `isolated-execution`: the calls of the sandbox that run the code of a
+# model and start the process for it, in the service `isolated_service` names
+# (ADR 0061). Only there is a value that a person or a model feeds excepted, and such an
+# entry passes only once it is countersigned, in every run. None of the excepted calls
+# uses a shell for a value: every command is an argument list, and the `sh -c` scripts
+# are literals that take no value from outside, or their one value through an
+# environment variable or a path fixed in the code.
 #
 # Exchange scopes have no entry: they are built through the kit (lib/kit_names.py).
 #
@@ -179,7 +182,7 @@ subject = "subprocess.run"
 input = "operator-config"
 reason = "docker run of the pinned backup image with a literal sh -c script that takes no value from outside; the archive arrives on standard input and the only mount is the configuration folder."
 expires = 2027-05-20
-approved_by = "core maintainers (security officer countersignature pending)"
+approved_by = "core maintainers; countersigned by the security officer (ISB, Fidonis GmbH), 2027-01-02"
 
 [[exception]]
 rule = "code-exec"
@@ -536,6 +539,41 @@ input = "operator-config"
 reason = "docker run of the pinned backup image with a literal sh -c script that unpacks stdin; the only value is the mount source that _source checked against the node's bundle, the archive is size-limited."
 expires = 2027-05-20
 approved_by = "core maintainers; countersigned by the security officer (ISB, Fidonis GmbH), 2026-11-25"
+
+# --- code-exec: the sandbox runs code a model wrote ---------------------------------
+
+[[exception]]
+rule = "code-exec"
+path = "src/ai/sandbox/executor/executor.py"
+within = "execute"
+subject = "subprocess.Popen"
+input = "isolated-execution"
+isolated_service = "papaia-sandbox-executor"
+reason = "Starts the runner of one job from an argument list without a shell: the interpreter of the image, fixed options and the path of runner.py next to this file. No value of a person, a model or a job is in the argument list or in the environment (fixed literals; a run with network gets fixed proxy addresses on the loopback); the settings of the run and the submitted code go in on standard input."
+expires = 2027-05-20
+approved_by = "core maintainers; countersigned by the security officer (ISB, Fidonis GmbH), 2027-01-02"
+
+[[exception]]
+rule = "code-exec"
+path = "src/ai/sandbox/executor/runner.py"
+within = "run"
+subject = "compile"
+input = "isolated-execution"
+isolated_service = "papaia-sandbox-executor"
+reason = "Compiles code that a model wrote; running it is the purpose of the service (ADR 0061). Reached only in a fresh runner process of papaia-sandbox-executor, after resource limits, a seccomp filter and, where the kernel offers it, Landlock are in place, in a container with no network but loopback, no secret, no Docker socket, no capability and a read-only root; the supervisor ends every process and empties every writable place after the run. With hosts the operator names, run_code_online reaches those only, through papaia-egress. Limit: executor and host share one kernel; code that exploits a kernel flaw leaves the sandbox."
+expires = 2027-05-20
+approved_by = "core maintainers; countersigned by the security officer (ISB, Fidonis GmbH), 2027-01-02"
+
+[[exception]]
+rule = "code-exec"
+path = "src/ai/sandbox/executor/runner.py"
+within = "run"
+subject = "exec"
+input = "isolated-execution"
+isolated_service = "papaia-sandbox-executor"
+reason = "Executes code that a model wrote; running it is the purpose of the service (ADR 0061). Reached only in a fresh runner process of papaia-sandbox-executor, after resource limits, a seccomp filter and, where the kernel offers it, Landlock are in place, in a container with no network but loopback, no secret, no Docker socket, no capability and a read-only root; the supervisor ends every process and empties every writable place after the run. With hosts the operator names, run_code_online reaches those only, through papaia-egress. Limit: executor and host share one kernel; code that exploits a kernel flaw leaves the sandbox."
+expires = 2027-05-20
+approved_by = "core maintainers; countersigned by the security officer (ISB, Fidonis GmbH), 2027-01-02"
 
 # --- model-name: shipped defaults behind the platform aliases ----------------------
 
