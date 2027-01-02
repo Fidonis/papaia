@@ -25,6 +25,11 @@ Keycloak wants a stored consent at each renewal from then on, and nobody gave on
 400 `invalid_scope` ("Client no longer has requested consent from user", measured with 26.7.0),
 not `invalid_grant`. The add-on has to take that as the end and ask its persons once more.
 
+The title of the page names the client. So that a person reads a name she knows, the client
+gets the title of the add-on's area in Mein Bereich (`personal_settings.title`) in the language
+of the page, `papaia.client.<module>` among the messages of the realm. Without such a title
+Keycloak shows the client id, and a name an operator gave the client stays.
+
 The add-on names the sentence only, never the client or the scope. An add-on that holds no
 delegations is refused, and so is a text that is not one plain sentence in both languages.
 """
@@ -39,6 +44,8 @@ LANGUAGES = ("de", "en")
 MIN_LENGTH, MAX_LENGTH = 10, 200
 SUFFIX = ":delegation.consent"
 TEXT_KEY_PREFIX = "papaia.delegation."
+NAME_KEY_PREFIX = "papaia.client."
+MAX_NAME_LENGTH = 60
 _PREFIX = "papaia-"
 # A page of the identity provider shows the text as it is. No braces: they are placeholders
 # of its message format. No links, no markup, no control or direction-changing characters.
@@ -46,6 +53,16 @@ _TEXT_RE = re.compile(
     "[^\\x00-\\x1f\\x7f<>{}\\u2028\\u2029\\u200b-\\u200f\\u202a-\\u202e\\u2060-\\u2069\\ufeff]*"
 )
 _LINK_RE = re.compile(r"[A-Za-z][A-Za-z0-9+.-]*://|[Ww]{3}\.|javascript:|\]\(", re.IGNORECASE)
+
+
+def _message(text: str) -> str:
+    """The text as a message of the identity provider, whose format reads a single quote as
+    the begin of a quotation and two as one quote."""
+    return text.replace("'", "''")
+
+
+def _plain(text: str) -> bool:
+    return bool(_TEXT_RE.fullmatch(text)) and not _LINK_RE.search(text)
 
 
 class DelegationConsentError(ValueError):
@@ -61,9 +78,43 @@ class Consent:
     texts: dict[str, str]
 
     def messages(self, language: str) -> dict[str, str]:
-        """The text as a message of the identity provider, whose format reads a single
-        quote as the begin of a quotation and two as one quote."""
-        return {self.text_key: self.texts[language].replace("'", "''")}
+        return {self.text_key: _message(self.texts[language])}
+
+
+@dataclass(frozen=True)
+class ClientName:
+    """What the consent page calls the client that holds the delegations, per language."""
+
+    key: str
+    texts: dict[str, str]
+
+    @property
+    def reference(self) -> str:
+        """The client's `name`, which Keycloak replaces by the message of that key."""
+        return f"${{{self.key}}}"
+
+    def messages(self, language: str) -> dict[str, str]:
+        return {self.key: _message(self.texts[language])}
+
+
+def client_name(title: object, module: str) -> ClientName | None:
+    """The name from the title of the add-on's area in Mein Bereich. None for a title that is
+    missing or no plain text in both languages: it is no reason to refuse the delegation."""
+    if not isinstance(title, dict):
+        return None
+    texts = {}
+    for language in LANGUAGES:
+        text = title.get(language)
+        if not isinstance(text, str) or not text.strip() or len(text) > MAX_NAME_LENGTH:
+            return None
+        if not _plain(text):
+            return None
+        texts[language] = text.strip()
+    return ClientName(NAME_KEY_PREFIX + module.removeprefix(_PREFIX), texts)
+
+
+def is_name_reference(name: object) -> bool:
+    return isinstance(name, str) and name.startswith("${" + NAME_KEY_PREFIX)
 
 
 def scope_name(module: str) -> str:
@@ -94,7 +145,7 @@ def parse(value: object, module: str) -> Consent:
             raise DelegationConsentError(
                 f"{KEY}.{language} must have {MIN_LENGTH} to {MAX_LENGTH} characters"
             )
-        if not _TEXT_RE.fullmatch(text) or _LINK_RE.search(text):
+        if not _plain(text):
             raise DelegationConsentError(
                 f"{KEY}.{language} must be plain text in one line, without markup, braces or links"
             )

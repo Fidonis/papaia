@@ -47,6 +47,9 @@ based on merged pull requests; this file mirrors the published releases.
   add-on has to protect itself (`docs/architecture.md`, "Delegation consent"). An add-on that
   already holds delegations loses them when it begins to declare the key: its persons give them
   again. Without the key nothing changes.
+- **The consent page names the add-on, not its client id.** Where an add-on asks for consent
+  (`delegation_consent`), the page shows the title of its area in Mein Bereich
+  (`personal_settings.title`) in the language of the page. A name an operator gave the client stays.
 - **Exact egress hosts set by the operator** (add-on contract generation 33). An add-on that
   declares a frame under `networks.egress.operator_hosts` (`*.example.org`) gets the exact hosts
   the operator lists for it in `security/egress-operator-hosts.yaml`, on port 443, for hosts

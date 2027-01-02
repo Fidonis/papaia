@@ -1439,6 +1439,8 @@ class Module:
     decision_clients: object = None
     # `delegation_consent:` of the manifest as declared (None: not declared).
     delegation_consent: object = None
+    # `personal_settings.title` of the manifest as declared: what a person calls the add-on.
+    title: object = None
     # `module_members:` of the manifest as declared (None: not declared).
     module_members: object = None
     # Set where the add-on is not what was confirmed (ADR 0049): why. Its manifest is not
@@ -1583,10 +1585,16 @@ def load_modules(
                 hosts=hosts,
                 decision_clients=manifest.get(dc.KEY),
                 delegation_consent=manifest.get(consent.KEY),
+                title=_personal_title(manifest),
                 module_members=manifest.get(MEMBERS_KEY),
             )
         )
     return modules + core_profile_modules(config_dir, repo_root)
+
+
+def _personal_title(manifest: dict) -> object:
+    section = manifest.get("personal_settings")
+    return section.get("title") if isinstance(section, dict) else None
 
 
 def _unset_values(config_dir: Path, name: str, manifest: dict) -> list[str]:
@@ -1714,6 +1722,9 @@ class ClientSpec:
     person_id: bool = False
     # Holds delegations whose add-on has the person asked (`delegation_consent`).
     consent_required: bool = False
+    # What the consent page calls it (`name` of the client); set in `client` of the
+    # reconciler, which keeps a name an operator gave it.
+    shown_as: consent.ClientName | None = None
 
     @property
     def service_account(self) -> bool:
@@ -3423,6 +3434,7 @@ def _plan_consents(
         planned[asked.scope] = asked
         spec.optional_scopes.add(asked.scope)
         spec.consent_required = True
+        spec.shown_as = consent.client_name(module.title, module.name)
     return planned
 
 
@@ -4251,6 +4263,17 @@ def _consent_attributes(asked: consent.Consent) -> dict[str, str]:
     }
 
 
+def _client_name(spec: ClientSpec, current: dict | None) -> dict[str, str]:
+    """The `name` to set at the client, if any: the one the consent page shows, and none any
+    more where the sync set one and its text is gone. An operator's own name stays."""
+    name = (current or {}).get("name")
+    if name and not consent.is_name_reference(name):
+        return {}
+    if spec.shown_as is not None:
+        return {"name": spec.shown_as.reference}
+    return {"name": ""} if name else {}
+
+
 def _assigned_per_client(scope_name: str) -> bool:
     """A scope that carries a right, by the form of its name (`_Reconciler._taken_back`
     says which of them the sync removes)."""
@@ -4927,13 +4950,16 @@ class _Reconciler(_Actions):
         return decisions | asked
 
     def consent_texts(self) -> None:
-        """The sentences of `delegation_consent` among the messages of the realm, and none
-        of an add-on that no longer declares one. Before the scopes that show them."""
+        """The sentences of `delegation_consent` and the names of their clients among the
+        messages of the realm, and none of an add-on that no longer declares one. Before the
+        scopes and clients that show them. They follow the manifest; an operator who wants
+        another name gives it to the client."""
+        names = [s.shown_as for s in self.plan.clients.values() if s.shown_as is not None]
         for language in consent.LANGUAGES:
             have = self.call("GET", f"/localization/{language}") or {}
             wanted: dict[str, str] = {}
-            for asked in self.plan.consents.values():
-                wanted |= asked.messages(language)
+            for text in (*self.plan.consents.values(), *names):
+                wanted |= text.messages(language)
             for key in sorted(wanted):
                 if have.get(key) == wanted[key]:
                     continue
@@ -4944,7 +4970,7 @@ class _Reconciler(_Actions):
                     {key: wanted[key]},
                 )
             for key in sorted(set(have) - set(wanted)):
-                if key.startswith(consent.TEXT_KEY_PREFIX):
+                if key.startswith((consent.TEXT_KEY_PREFIX, consent.NAME_KEY_PREFIX)):
                     self.do(
                         Change(
                             "realm", kcs._REALM, f"text {key} ({language}) removed",
@@ -5232,7 +5258,7 @@ class _Reconciler(_Actions):
 
     # clients --------------------------------------------------------------
     def client(self, spec: ClientSpec, current: dict | None, scopes: dict[str, dict]) -> None:
-        rep = spec.representation()
+        rep = spec.representation() | _client_name(spec, current)
         if current is None:
             rep["defaultClientScopes"] = sorted(spec.default_scopes)
             rep["optionalClientScopes"] = sorted(spec.optional_scopes)

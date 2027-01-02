@@ -28,7 +28,7 @@ from lib import realm_hardening as rh
 from lib import realm_sync as rs
 from tests.test_client_addresses import ENGINE, HOST, HOSTS
 from tests.test_client_addresses import _flow as _with_addresses
-from tests.test_delegation_consent import HOLDER, SCOPE, TEXTS
+from tests.test_delegation_consent import HOLDER, SCOPE, TEXTS, TITLE
 from tests.test_realm_hardening_live import _NoRedirect, _s256
 from tests.test_realm_sync import DELEGATION, REGISTER
 from tests.test_realm_sync_live import (  # noqa: F401
@@ -69,9 +69,16 @@ def _plan(*, asking: bool) -> rs.Plan:
     module = _with_addresses([ENGINE])
     module.exposes = [dict(module.exposes[0], delegation=DELEGATION), *module.exposes[1:]]
     module.delegation_consent = TEXTS if asking else None
+    module.title = TITLE
     plan = rs.build_plan(REGISTER, [module], [])
     plan.hardening = rh.with_declared(rh.load(HOSTS), plan.client_addresses)
     return plan
+
+
+def _read(page: str) -> str:
+    """What a person reads on it, on one line."""
+    body = re.sub(r"(?s)<(script|style)\b.*?</\1>", " ", page[page.index("<body"):])
+    return " ".join(html.unescape(re.sub(r"<[^>]+>", " ", body)).split())
 
 
 class _Browser:
@@ -128,7 +135,7 @@ class _Browser:
                 form = {"username": PERSON, "password": self.password}
             else:
                 assert 'name="accept"' in page
-                asked.append(html.unescape(re.sub(r"<[^>]+>", " ", page)))
+                asked.append(_read(page))
                 form = {"accept": "Yes"} if yes else {"cancel": "No"}
             page, to = self._load(action, form)
         raise AssertionError("no end of pages")
@@ -148,6 +155,7 @@ def test_the_person_is_asked_each_time_with_the_sentence_of_the_addon(realm):
     for language in ("de", "en"):
         (first, page), to = _Browser(password, LANGUAGE[language]).grant("login consent")
         assert first == "password" and TEXTS[language] in page, language
+        assert TITLE[language] in page and HOLDER not in page, language
         assert "code=" in to and "error" not in to
 
     # Once she agreed, `prompt=login` alone asks for the password only.

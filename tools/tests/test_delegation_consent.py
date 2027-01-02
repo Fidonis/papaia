@@ -99,6 +99,59 @@ def test_scope_and_sentence_go_with_the_declaration_and_the_switch_stays():
     assert realm.by_client_id(HOLDER)["consentRequired"] is True
 
 
+NAME_KEY, TITLE = "papaia.client.flow", {"de": "Abläufe", "en": "Anna's workflows"}
+
+
+def _titled(title: object = None) -> rs.Module:
+    module = _asking()
+    module.title = TITLE if title is None else title
+    return module
+
+
+def test_the_page_names_the_client_as_a_person_calls_the_addon():
+    realm = FakeRealm()
+    _run(realm, _plan([_titled(), _studio()]))
+    assert realm.by_client_id(HOLDER)["name"] == f"${{{NAME_KEY}}}"
+    assert realm.texts["de"][NAME_KEY] == TITLE["de"]
+    assert realm.texts["en"][NAME_KEY] == TITLE["en"].replace("'", "''")
+    others = [c for c in realm.clients.values() if c["clientId"] != HOLDER]
+    assert not any(consent.is_name_reference(c.get("name")) for c in others)
+    assert _run(realm, _plan([_titled(), _studio()])) == []
+
+
+def test_an_existing_client_gets_the_name_and_an_operators_name_stays():
+    realm = FakeRealm()
+    _run(realm, _plan([_asking()]))
+    assert not realm.by_client_id(HOLDER).get("name")
+    _run(realm, _plan([_titled()]))
+    assert realm.by_client_id(HOLDER)["name"] == f"${{{NAME_KEY}}}"
+    realm.by_client_id(HOLDER)["name"] = "Our workflows"
+    assert _run(realm, _plan([_titled()])) == []
+    _run(realm, _plan([_flow(delegation=DELEGATION)]))
+    assert realm.by_client_id(HOLDER)["name"] == "Our workflows"
+
+
+def test_the_name_goes_with_the_declaration():
+    realm = FakeRealm()
+    _run(realm, _plan([_titled()]))
+    _run(realm, _plan([_flow(delegation=DELEGATION)]))
+    # No reference to a text that is gone: the page would show it as it is.
+    assert realm.by_client_id(HOLDER)["name"] == ""
+    assert realm.texts == {"de": {}, "en": {}}
+
+
+@pytest.mark.parametrize(
+    "title",
+    ["Flow", {"de": "Abläufe"}, {**TITLE, "en": " "}, {**TITLE, "en": "x" * 61},
+     {**TITLE, "en": "<b>Flow</b>"}, {**TITLE, "en": "{0}"}],
+)
+def test_a_title_that_cannot_be_shown_leaves_the_client_id(title):
+    realm = FakeRealm()
+    _run(realm, _plan([_titled(title)]))
+    assert not realm.by_client_id(HOLDER).get("name")
+    assert NAME_KEY not in realm.texts["de"]
+
+
 def test_another_client_loses_the_scope():
     realm = FakeRealm()
     _run(realm, _plan([_asking(), _studio()]))
