@@ -1283,3 +1283,66 @@ def test_without_the_switch_nothing_of_the_key_service_exists(
     assert env["CONNECT_KEY_PROVIDER"] == "file" and env["CONNECT_OPENBAO_URL"] == ""
     assert not (config_dir / "overrides" / connect_keys.OVERRIDE).exists()
     assert connect_keys.generate_override(config_dir) is None
+
+
+# ─── the image of the key service is on every list of the core's images ───────
+
+
+def _listed_image() -> str:
+    return _compose()["services"]["connect-keyservice"]["image"]
+
+
+def test_the_image_is_on_the_list_the_bill_of_materials_and_the_checks_are_made_from(
+    tmp_path,
+):
+    """`installation-images` is the list the bill of materials of an installation is generated
+    from and the list `start`, `upgrade` and the add-on steps check: the image is on it while the
+    profile is on (and is no image of an installation without it)."""
+    from lib import images
+
+    on = images.project_services(REPO, {"connect", "connect-keyservice"})
+    off = images.project_services(REPO, {"connect"})
+    assert on["connect-keyservice"] == _listed_image()
+    assert "connect-keyservice" not in off
+    # every service of the project, profile or not: what the mirror override rewrites
+    assert images.project_services(REPO)["connect-keyservice"] == _listed_image()
+
+
+def test_the_image_is_pinned_in_the_form_the_image_check_accepts():
+    from lib import images
+
+    ref = images.parse_ref(_listed_image())
+    assert ref.digest and ref.repository == "openbao/openbao" and ref.tag == "2.7.4"
+
+
+def test_a_mirror_serves_the_image_of_the_key_service_like_every_other_image(tmp_path):
+    from lib import gen_override
+
+    config = tmp_path / "config"
+    config.mkdir()
+    mirror = "registry.example.org/mirror/"
+    gen_override.generate_image_mirror_override(config, REPO, mirror)
+    doc = yaml.safe_load((config / "overrides" / gen_override.IMAGE_MIRROR_OVERRIDE).read_text())
+    assert doc["services"]["connect-keyservice"]["image"] == mirror + _listed_image()
+
+
+def test_a_bill_of_materials_without_the_image_refuses_it_and_one_with_it_does_not_complain():
+    """`doctor image_signatures` and `start` refuse an image the bill does not list, without a
+    network call: the bill of a release is made from the list above, so it lists the image."""
+    from lib import images
+
+    ref = _listed_image()
+    parsed = images.parse_ref(ref)
+    bom = {
+        "signing_key": {"public_key": "x", "fingerprint": "sha256:" + "0" * 64},
+        "repos": [{"name": "papaia", "role": "core", "images": []}],
+    }
+    problems = images.verify_images([ref], bom, registry=None)
+    assert len(problems) == 1 and problems[0].unlisted
+    bom["repos"][0]["images"].append(
+        {"name": parsed.repository, "tag": parsed.tag, "digest": parsed.digest,
+         "license": "MPL-2.0", "license_class": "W", "sbom_digest": "sha256:" + "1" * 64,
+         "delivery": "customer-pulled"}
+    )  # fmt: skip
+    listed = images._listed_problem(images._bom_index(bom), parsed)
+    assert listed is None

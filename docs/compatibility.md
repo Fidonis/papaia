@@ -315,6 +315,14 @@ of one installation is generated from comes from the core itself:
 cd tools && python3 -m lib.cli --repo-root .. --config-dir <config> installation-images
 ```
 
+The image of the optional key service of the connection registry (`openbao/openbao`,
+profile `connect-keyservice`, [connect-keys.md](connect-keys.md)) is on that list while the profile is
+on; the bill of materials of a release is made with every optional profile on, so that `doctor
+image_signatures`, `start` and `upgrade` find it listed and signed, and a mirror (`PAPAIA_IMAGE_MIRROR`)
+serves it like every other image, which is how an installation without a route to the internet pulls it.
+A bill of materials made for an installation without that profile does not list it, and the
+checks refuse it by name.
+
 It prints one image per line, without the mirror: the services of the Compose
 project the installation's `COMPOSE_PROFILES` enable, the accelerator images of
 its variants and, on that host admin path, the runner.
