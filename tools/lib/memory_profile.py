@@ -83,7 +83,8 @@ INSIDE_TOOLS = {"file_search": "professional_secret"}
 # text, the address of a page. The catalog says who may use them and with what (`internal`); for
 # the memory they are outside, or an instruction in a web page fetches what the model knows.
 # By audience, the name an entry of the catalog keeps (tests/test_memory_profile.py).
-OUTSIDE_AUDIENCES = frozenset({"mcp-firecrawl", "mcp-websearch"})
+# The sandbox is one of them: with a released network, code sends out what it is given.
+OUTSIDE_AUDIENCES = frozenset({"mcp-firecrawl", "mcp-websearch", "mcp-sandbox"})
 # LibreChat writes its whole configuration to its log when it starts, so the file names a
 # variable and the override of the service (render_core) carries the value.
 CHAT_KEY_VAR = "PAPAIA_MEMORY_CHAT_KEY"

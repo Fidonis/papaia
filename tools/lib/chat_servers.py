@@ -55,7 +55,7 @@ _BEARER = "Bearer {{LIBRECHAT_OPENID_ACCESS_TOKEN}}"
 _AUDIENCE_MAPPER = "oidc-audience-mapper"
 # Servers of the core for the workplace alone. The chat has its own web search, and its
 # token is not one the caller list of `mcp-websearch` names (docs/web-search.md).
-_WORKPLACE_ONLY = frozenset({"mcp-websearch"})
+_WORKPLACE_ONLY = frozenset({"mcp-websearch", "mcp-sandbox"})
 # Beyond letters (L), digits (N) and, after the first character, combining marks (M).
 _TITLE_EXTRA = frozenset("'’ -")
 

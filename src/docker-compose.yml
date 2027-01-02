@@ -38,6 +38,7 @@ include:
   - path: ./ai/localai/docker-compose.yml
   - path: ./ai/mcp-firecrawl/docker-compose.yml
   - path: ./ai/websearch/docker-compose.yml
+  - path: ./ai/sandbox/docker-compose.yml
   - path: ./ai/jinaai/docker-compose.yml
   - path: ./ai/rag/docker-compose.yml
   - path: ./ai/knowledge-map/docker-compose.yml

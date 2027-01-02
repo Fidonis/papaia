@@ -182,7 +182,8 @@ KEY_VOLUMES: dict[str, str] = {
 }
 # The copy of the revocation list the add-ons read: papaia-lifecycle writes it again every
 # 15 s, and it names persons, so no archive needs it.
-EXCLUDED_CORE_VOLUMES = frozenset(KEY_VOLUMES) | {"papaia-revocations"}
+# The sandbox's volume between its two containers holds sockets only, made anew at every start.
+EXCLUDED_CORE_VOLUMES = frozenset(KEY_VOLUMES) | {"papaia-revocations", "papaia-sandbox-control"}
 
 
 # The database of papaia-audit (src/infra/audit/docker-compose.yml), without the project prefix.
