@@ -160,9 +160,15 @@ An add-on requests certificates for the services of its own compose file: the `n
 entry is a service there. Neither that name nor a `server.dns` name is one that the core
 or another installed add-on holds: a name of the core's PKI requests, of its compose files or
 its catalogue, a name another add-on asks for, or a service of another add-on's compose
-file. A `server.dns` name is also its own: the name of a service of its compose file or its own name,
-and nothing else: a prefix such as `<add-on>-` would let one add-on take
-the names another may want later. Every such name, and the `name` of each entry (the `CN`),
+file. A `server.dns` name is also its own: the name of a service of its compose file, a name one of its services
+declares for itself in its compose file (an alias on one of its networks, a `container_name` or a
+`hostname`, `${VAR:-default}` read as the default, read as Compose reads the file) or its own
+name, and nothing else. A prefix such as `<add-on>-` is no claim: `foo` cannot take `foo-bar-api`
+unless its compose file gives a service that name, so an add-on `foo-bar` is not refused its own
+later. A declared alias is held like a service name: the later of two add-ons that declare it
+gives way, and an alias that is a name of the core (`model-gateway`, `keycloak`, `prefs`,
+`papaia-audit`, which a relay service may declare to reach the core) stays refused as a name
+for a certificate. Every such name, and the `name` of each entry (the `CN`),
 is one plain label: no dot, so no public suffix, no host below a public domain and no IP
 literal; no wildcard; no upper case and no trailing dot; not all digits (a resolver reads `127`
 as an address); no IDNA or punycode label (`xn--`, or `--` in the third and fourth place). `localhost` and the

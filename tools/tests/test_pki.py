@@ -620,7 +620,9 @@ def _asks(*names: str, service: str = "gateway") -> dict:
 )
 def test_an_add_on_gets_no_server_certificate_for_the_name_of_another_service(name):
     with pytest.raises(pki.PkiError, match="is not a name of add-on 'acme'"):
-        pki.parse_request(_asks(name), "acme", "acme/papaia-app.yaml", addon=True)
+        pki.parse_request(
+            _asks(name), "acme", "acme/papaia-app.yaml", addon=True, compose={"gateway"}
+        )
 
 
 @pytest.mark.parametrize(
@@ -650,9 +652,17 @@ def test_the_rule_is_for_add_ons_the_core_asks_for_names_of_its_own():
     assert found[0].dns == ("qdrant-mcp-tls",)
 
 
-def test_the_install_refuses_such_a_request_as_a_manifest_error():
-    why = pki.addon_refusal("acme", {"pki": _asks("flow-ingress")}, {})
+def test_the_install_refuses_such_a_request_as_a_manifest_error(tmp_path):
+    why = pki.addon_refusal(
+        "acme", {"pki": _asks("flow-ingress")}, {}, addon_path=_folder_of(tmp_path, ["gateway"]),
+    )
     assert why and "is not a name of add-on 'acme'" in why
+
+
+def _folder_of(tmp_path: Path, services: list[str]) -> Path:
+    folder = tmp_path / "acme"
+    _write_yaml(folder / "docker-compose.yml", {"services": {n: {} for n in services}})
+    return folder
 
 
 # ── the names come from the compose file and are never ones another server holds ─
@@ -1269,3 +1279,81 @@ def test_a_network_alias_of_a_core_service_is_taken(install, alias, compose):
     folder = _folder(install, [alias], _block(alias, [alias]))
     why = _refusal(install, folder)
     assert why and "name of a service of the core" in why
+
+
+# ── a name a service declares for itself in the compose file is the add-on's ─
+
+
+RELAY = (
+    "services:\n  flow-api:\n    image: x\n  relay:\n    image: x\n    networks:\n"
+    "      modules:\n        aliases: ['${PREFIX:-acme}-api']\nnetworks:\n  modules: {}\n"
+)
+
+
+def _relay_block(*names: str) -> dict:
+    return {"services": [{"name": "relay", "uid": 1, "server": {"dns": list(names)}}]}
+
+
+def _relay_addon(install, compose: str = RELAY, name: str = "acme", block=None) -> Path:
+    folder = install["addon"].parent / name
+    folder.mkdir(parents=True, exist_ok=True)
+    _write_yaml(folder / "papaia-app.yaml",
+                {"name": name, "pki": block or _relay_block("relay", f"{name}-api")})
+    (folder / "docker-compose.yml").write_text(compose, encoding="utf-8")
+    return folder
+
+
+def test_an_alias_a_service_declares_is_a_name_of_the_add_on(install):
+    """The released flow add-on asks for a certificate for its relay's alias `papaia-flow-api`."""
+    folder = _relay_addon(install)
+    assert pki.compose_aliases(folder) == {"acme-api"}  # `${PREFIX:-acme}` read as its default
+    assert _refusal(install, folder, "acme") is None
+
+
+def test_an_alias_is_only_the_add_ons_when_its_compose_file_declares_it(install):
+    """`foo` cannot take `foo-bar-api`: nothing in its compose file gives a service that name."""
+    folder = _relay_addon(install, name="foo", block=_relay_block("relay", "foo-bar-api"))
+    why = _refusal(install, folder, "foo")
+    assert why and "is not a name of add-on 'foo'" in why
+
+
+def test_an_alias_of_a_service_under_reset_is_no_alias(install):
+    folder = _relay_addon(install, RELAY.replace("    networks:\n      modules:",
+                                                 "    networks: !reset\n      modules:"))
+    why = _refusal(install, folder, "acme")
+    assert why and "is not a name of add-on 'acme'" in why
+
+
+@pytest.mark.parametrize(
+    "alias", ["model-gateway", "model-guard-check", "keycloak", "papaia-audit"]
+)
+def test_an_alias_that_is_a_name_of_the_core_stays_refused(install, alias):
+    """The real add-on declares such aliases on its relay services to reach the core under
+    its names; it may not hold a certificate for one."""
+    for compose in ("src/ai/litellm/docker-compose.yml", "src/ai/agentgateway/docker-compose.yml"):
+        real = Path(__file__).resolve().parents[2] / compose
+        target = install["repo"] / compose
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(real.read_text(encoding="utf-8"), encoding="utf-8")
+    core = install["repo"] / "src" / "docker-compose.yml"
+    _write_yaml(core, {"services": {"keycloak": {}, "papaia-audit": {}}})
+    compose = RELAY.replace("${PREFIX:-acme}-api", alias)
+    folder = _relay_addon(install, compose, block=_relay_block("relay", alias))
+    why = _refusal(install, folder, "acme")
+    assert why and "name of" in why and "the core" in why
+
+
+def test_an_alias_another_add_on_declares_is_held_like_a_service_name(install):
+    """`first` declares the alias `shared-api` and holds it; `second` declares it too and asks
+    for a certificate for it: `second` gives way, as for a service name."""
+    first = RELAY.replace("${PREFIX:-acme}-api", "shared-api")
+    _relay_addon(install, first, name="first", block=_relay_block("relay", "shared-api"))
+    deployment = install["config"] / "deployment.yaml"
+    doc = yaml.safe_load(deployment.read_text())
+    doc["addons"].append({"name": "first", "path": str(install["addon"].parent / "first"),
+                          "active": True})
+    deployment.write_text(yaml.safe_dump(doc))
+    second = _relay_addon(install, first, name="second",
+                          block=_relay_block("relay", "shared-api"))
+    why = _refusal(install, second, "second")
+    assert why and "add-on 'first'" in why
