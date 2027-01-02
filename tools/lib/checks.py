@@ -134,6 +134,9 @@ CORE_CHECKS: tuple[tuple[str, str, int], ...] = (
     ("certificates", "certs", 86400),
     ("backups", "backups", 3600),
 )
+# Core checks that exist only while what they look at is on, so `checks list` of an
+# installation without it stays as it was: (id, source, every), after CORE_CHECKS.
+KEY_SERVICE_CHECK = ("key-service", "key-service", 300)
 
 
 # ── declarations ──────────────────────────────────────────────────────────────
@@ -321,9 +324,12 @@ class Planned:
 def planned(config_dir: Path, repo_root: Path) -> tuple[list[Planned], list[str]]:
     """Every check of the installation: the core's, then those of the active add-ons in
     deployment order, and a note per add-on whose declaration is malformed."""
+    from . import connect_keys
+
+    core = CORE_CHECKS + ((KEY_SERVICE_CHECK,) if connect_keys.enabled(config_dir) else ())
     found = [
         Planned(Check(CORE, cid, "", (), every, "high", DEFAULT_TIMEOUT), None, doctor_name)
-        for cid, doctor_name, every in CORE_CHECKS
+        for cid, doctor_name, every in core
     ]
     notes: list[str] = []
     for addon in deployment.active_addons(deployment.load(config_dir) or {}):
@@ -469,7 +475,23 @@ def check_backups(config_dir: Path) -> tuple[str, str]:
     )
 
 
-NATIVE_CORE: dict[str, Callable[[Path], tuple[str, str]]] = {"backups": check_backups}
+def check_key_service(config_dir: Path) -> tuple[str, str]:
+    """The key service of the connection registry (lib/connect_keys.py): a failure while it
+    has been sealed for longer than CONNECT_KEYSERVICE_SEALED_MINUTES (15), while it does not
+    run or answer, or while a service token ends within CONNECT_KEYSERVICE_TOKEN_WARN_DAYS
+    (7). A token that is due is renewed here. Skipped while the profile is off."""
+    from . import connect_keys
+
+    repo_root = Path(__file__).resolve().parents[2]
+    found, text = connect_keys.evaluate(config_dir, repo_root, auto_renew=True)
+    mapping = {"pass": OK, "warn": WARN, "fail": FAIL, "skip": SKIP}
+    return mapping[found], reason_of(text) if found != "pass" else ""
+
+
+NATIVE_CORE: dict[str, Callable[[Path], tuple[str, str]]] = {
+    "backups": check_backups,
+    "key-service": check_key_service,
+}
 
 
 def _run_core_check(

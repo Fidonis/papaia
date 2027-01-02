@@ -4550,6 +4550,25 @@ makes a new master key active and seals every stored credential again (see
 set to `openbao` or `pkcs11` (required under `kritis`) the master key lives outside the volume,
 and that key store needs its own backup.
 
+**Key service.** For a **new** installation the optional profile `connect-keyservice` runs OpenBao
+next to the registry and moves the master key and the journal's key into its Transit engine, so
+they are not files on the disk that holds the data and not in its backup:
+
+```bash
+tools/papaia-ctl setup --connect --connect-key-service     # before the registry's first start
+tools/papaia-ctl start
+tools/papaia-ctl connect-keys init                          # shares, printed once
+tools/papaia-ctl connect-keys unseal                        # three of five shares
+tools/papaia-ctl connect-keys bootstrap
+```
+
+The store starts sealed after every restart; `start` says so in one line and does not wait, and
+`connect-keys unseal` opens it. The registry cannot change its provider over stored data, so `setup`
+refuses the profile on an installation whose registry has run with key files. The service has its own
+internal network, no published port and a certificate of the platform PKI. The guide, with the ceremony,
+the restart, lost shares and restore: [docs/connect-keys.md](docs/connect-keys.md); the decision:
+[ADR 0062](docs/adr/0062-run-a-key-service-next-to-the-connection-registry.md).
+
 ### RAG system
 
 The `rag` profile adds a retrieval stack next to LibreChat: [Qdrant](https://qdrant.tech) as the

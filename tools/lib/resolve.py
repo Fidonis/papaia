@@ -78,6 +78,8 @@ class SetupArgs:
     # The account page of an external identity provider (ME_ACCOUNT_URL); None = sticky.
     me_account_url: str | None = None
     enable_connect: bool | None = None  # None = sticky / no change
+    # The key service of the registry (profile connect-keyservice, ADR 0062); None = sticky.
+    enable_connect_key_service: bool | None = None
     # Voice TTS accelerator image variant ("cpu", "nvidia", "hipblas"); None = sticky
     voice_variant: str | None = None
     # Outbound mail relay (profile smtp). Every field None = sticky / no change.
@@ -1731,6 +1733,51 @@ def resolve_connect(tree: EnvTree, args: SetupArgs) -> EnvTree:
     if args.enable_connect is None:
         return tree
     return _toggle_profile(tree, "connect", args.enable_connect)
+
+
+CONNECT_ENV_DIR = "infra/connect"
+
+
+def resolve_connect_key_service(tree: EnvTree, args: SetupArgs) -> EnvTree:
+    """Add or remove the profile `connect-keyservice` (OpenBao beside the connection
+    registry, ADR 0062) and set the registry's key provider with it. Sticky when
+    `enable_connect_key_service` is None. It needs the registry's profile, and the registry
+    must not have another key provider chosen; the identity provider may be the bundled one
+    or an external one (lib/connect_keys.py, `write_trust`).
+
+    Whether the registry has already run with key files, and whether a store exists that a
+    switch-off would strand, are read from Docker by the caller (lib/connect_keys.py):
+    nothing here touches the host."""
+    from . import connect_keys
+
+    root = tree.setdefault("", {})
+    profiles = [p for p in root.get("COMPOSE_PROFILES", "").split(",") if p]
+    have = connect_keys.PROFILE in profiles
+    enabled = args.enable_connect_key_service
+    if enabled is None:
+        if have and connect_keys.REGISTRY_PROFILE not in profiles:
+            raise SetupError(
+                "the connection registry cannot be switched off while its key service is on "
+                "(its store holds the keys of the registry's credentials): see "
+                "docs/connect-keys.md, 'Switching off'."
+            )
+        return tree
+    connect_env = tree.setdefault(CONNECT_ENV_DIR, {})
+    if not enabled:
+        tree = _toggle_profile(tree, connect_keys.PROFILE, False)
+        if have:
+            connect_env[connect_keys.PROVIDER_KEY] = "file"
+            for key in (connect_keys.URL_KEY, connect_keys.TOKEN_FILE_KEY):
+                connect_env[key] = ""
+        return tree
+    if connect_keys.REGISTRY_PROFILE not in profiles:
+        raise SetupError("--connect-key-service needs the connection registry: add --connect.")
+    conflict = connect_keys.provider_conflict(connect_env)
+    if conflict:
+        raise SetupError(conflict)
+    tree = _toggle_profile(tree, connect_keys.PROFILE, True)
+    connect_env.update(connect_keys.settings())
+    return tree
 
 
 def resolve_voice_variant(tree: EnvTree, args: SetupArgs) -> EnvTree:

@@ -104,7 +104,9 @@ def _remote_services(config_dir: Path, labels: list[str]) -> dict[str, list[str]
 
 
 # What a run of the PKI writes besides the service directories, and `me_area` after it.
-_WRITTEN = ("pki", "certs/trust", "certs/edge-ca.crt", "personal-settings")
+_WRITTEN = (
+    "pki", "certs/trust", "certs/edge-ca.crt", "personal-settings", "infra/connect/key-trust",
+)
 
 
 def cmd_pki_issue(args: argparse.Namespace) -> int:
@@ -183,7 +185,23 @@ def _pki_issue(args: argparse.Namespace, config_dir: Path, repo_root: Path) -> i
         )
     if result.ca or changed or result.removed:
         _copy_module_cas(config_dir, repo_root)
-    return _issue_edge(config_dir, repo_root, args.force)
+    issued_edge = _issue_edge(config_dir, repo_root, args.force)
+    _write_key_trust(config_dir)  # after the edge CA, whose bundle it holds
+    return issued_edge
+
+
+def _write_key_trust(config_dir: Path) -> None:
+    """The CA file of the registry's client of its key service follows the bundle just
+    written (lib/connect_keys.py); nothing while the key service is off."""
+    from . import connect_keys
+
+    if not connect_keys.enabled(config_dir):
+        return
+    try:
+        connect_keys.write_trust(config_dir)
+    except OSError as exc:
+        print(f"WARNING: the registry's CA file for its key service was not written: {exc}",
+              file=sys.stderr)  # fmt: skip
 
 
 def _copy_module_cas(config_dir: Path, repo_root: Path) -> None:

@@ -560,6 +560,13 @@ def generate_overrides(config_dir: Path, repo_root: Path | None = None) -> list[
     registry_net = connect_network.generate_override(config_dir)
     if registry_net is not None:
         written.append(registry_net)
+    # The registry on the network of its key service, with the token file and a CA file
+    # (lib/connect_keys.py).
+    from . import connect_keys
+
+    key_service = connect_keys.generate_override(config_dir)
+    if key_service is not None:
+        written.append(key_service)
     # papaia-audit behind papaia-egress while a SIEM target is set (lib/audit.py).
     siem = audit.generate_siem_override(config_dir)
     if siem is not None:
@@ -1780,8 +1787,16 @@ def generate_ssl_cert_override(config_dir: Path, auth_provider: str) -> None:
         out_path.unlink(missing_ok=True)
         return
 
+    from . import connect_keys
+
+    # With the key service the registry's one CA file holds the system roots again
+    # (lib/connect_keys.py); the override of the key service sets it, and this one must not
+    # empty it.
+    own_file = {"connect"} if connect_keys.enabled(config_dir) else set()
     services: dict[str, dict] = {
-        svc: {"environment": {"SSL_CERT_FILE": ""}} for svc in _SSL_CERT_SERVICES
+        svc: {"environment": {"SSL_CERT_FILE": ""}}
+        for svc in _SSL_CERT_SERVICES
+        if svc not in own_file
     }
     for svc, variables in _LOCAL_CA_VARIABLES.items():
         services.setdefault(svc, {"environment": {}})["environment"].update(

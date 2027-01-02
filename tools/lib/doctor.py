@@ -6129,6 +6129,24 @@ def check_audit_outbox(ctx: Context) -> CheckResult:
     )
 
 
+# ─── key_service ─────────────────────────────────────────────────────────
+
+
+def check_key_service(ctx: Context) -> CheckResult:
+    """The key service of the connection registry (`doctor key_service`, lib/connect_keys.py,
+    docs/connect-keys.md): `warn` while it is sealed (the normal state after every restart)
+    or not yet set up, `fail` when it has been sealed longer than the alert limit, does not
+    run or answer, or a service token ends soon. Reads only; `checks run` renews the
+    tokens. Skipped while the profile `connect-keyservice` is off."""
+    from . import connect_keys
+
+    name = "key_service"
+    if not ctx.configured:
+        return _not_set_up(name)
+    found, text = connect_keys.evaluate(ctx.config_dir, ctx.repo_root)
+    return CheckResult(name, {"pass": PASS, "warn": WARN, "fail": FAIL, "skip": SKIP}[found], text)
+
+
 # ─── ctl_runtime ─────────────────────────────────────────────────────────
 
 
@@ -6639,6 +6657,21 @@ CHECKS: list[tuple[str, Callable[[Context], CheckResult]]] = [
 
 CHECK_NAMES = tuple(name for name, _ in CHECKS)
 
+# Checks that appear in a report only while what they look at is on, after the checks above,
+# so the report of an installation without it stays as it was (tests/golden). Accepted by
+# --skip everywhere. name -> (the function, a test of the context that says it is on).
+OPTIONAL_CHECKS: dict[str, tuple[Callable[[Context], CheckResult], Callable[[Context], bool]]] = {}
+OPTIONAL_CHECK_NAMES = ("key_service",)
+
+
+def _key_service_on(ctx: Context) -> bool:
+    from . import connect_keys
+
+    return connect_keys.enabled(ctx.config_dir)
+
+
+OPTIONAL_CHECKS["key_service"] = (check_key_service, _key_service_on)
+
 # Added by lib/cluster.py in a distributed installation only; a single host never reports
 # them. Accepted by --skip everywhere, so a script can pass them unconditionally.
 DISTRIBUTED_CHECK_NAMES = ("nodes", "links", "file_modes")
@@ -6705,7 +6738,8 @@ class DoctorReport:
 def parse_skip(values: Sequence[str] | None) -> list[str]:
     """Validate `--skip` names against the registry."""
     names = [v.strip() for v in values or [] if v.strip()]
-    unknown = [n for n in names if n not in CHECK_NAMES + DISTRIBUTED_CHECK_NAMES]
+    known = CHECK_NAMES + DISTRIBUTED_CHECK_NAMES + OPTIONAL_CHECK_NAMES
+    unknown = [n for n in names if n not in known]
     if unknown:
         raise DoctorError(
             f"Unknown check(s): {', '.join(unknown)}. Valid: {', '.join(CHECK_NAMES)}."
@@ -6734,7 +6768,8 @@ def run_checks(
         files_dir=files_dir,
     )
     results: list[CheckResult] = []
-    for name, check in CHECKS:
+    todo = [*CHECKS, *((n, f) for n, (f, on) in OPTIONAL_CHECKS.items() if on(ctx))]
+    for name, check in todo:
         if name in skipped:
             results.append(CheckResult(name, SKIP, "skipped (--skip)"))
             continue

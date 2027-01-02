@@ -115,7 +115,10 @@ def override(config_dir: Path, root: dict[str, str]) -> dict | None:
         entry: dict = {}
         if local:
             entry["extra_hosts"] = [f"{host}:host-gateway"]
-        if bundle is not None:
+        # With the key service the registry's one CA file holds the bundle below and the
+        # platform CA; the override of the key service sets it (lib/connect_keys.py).
+        keeps_own = name == "connect" and "connect-keyservice" in profiles
+        if bundle is not None and not keeps_own:
             entry["environment"] = {variable: f"/certs/{bundle.name}"}
         if entry:
             services[name] = entry

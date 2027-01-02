@@ -845,6 +845,11 @@ cmd_start() {
         exit 2
     fi
 
+    # The registry reads its token file for the key service when it starts and stops without
+    # one: a placeholder until `connect-keys bootstrap` (lib/connect_keys.py). No-op without
+    # the profile `connect-keyservice`.
+    py_cli connect-keys-prepare || true
+
     # The audit store (profile `audit`, always on) needs its certificates and passwords
     # before `up`; existing ones are kept.
     py_cli audit-prepare
@@ -1091,6 +1096,10 @@ cmd_start() {
     # papaia-ctl's own audit rows (this start's included) to papaia-audit, once it answers
     # (lib/audit_delivery.py). Rows that do not go now wait; `doctor audit_outbox` warns.
     py_cli audit-deliver --wait=60 --quiet || true
+
+    # A key service of the registry starts sealed after every restart. That is no failure of
+    # the start: the registry runs, and one line says what to do (docs/connect-keys.md).
+    py_cli connect-keys-notice || true
 
     if [ "${#failed_steps[@]}" -gt 0 ]; then
         local step_error

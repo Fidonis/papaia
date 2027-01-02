@@ -309,8 +309,13 @@ network, and the registry's key address is set to `OIDC_JWKS_URL`) only where al
   lists it; the image pinned today does not, so the network stays routed);
 - the bundled identity provider runs on this host (`AUTH_PROVIDER=internal_keycloak`);
 - the installation has a key address (`OIDC_JWKS_URL` in the root `.env` is not empty);
-- the master key is held inside the host (`CONNECT_KEY_PROVIDER` is `file`, `pkcs11` or unset;
-  `openbao` or any other value leaves the route open).
+- the master key is held inside the host: `CONNECT_KEY_PROVIDER` is `file`, `pkcs11` or unset, or
+  it is `openbao` and the profile `connect-keyservice` runs the key service on this host
+  ([connect-keys.md](connect-keys.md), ADR 0062). The key service is on a network of its own
+  (`papaia-connect-keys-net`, internal, the registry and the key service only), so nothing leaves
+  there, and the registry reaches it by name without the proxy (`NO_PROXY`). An `openbao` the operator
+  runs elsewhere, and any other value, leave the route open: the core cannot tell where that server
+  is.
 
 The core checks these and nothing more. It cannot know whether the registry's redeemer uses
 the proxy: the redeemer reaches Microsoft only if the registry takes an explicit proxy

@@ -107,6 +107,8 @@ PROFILE_NETWORKS: dict[str, tuple[str, ...]] = {
     "papaia-model-metrics-net": ("agentgateway",),
     "papaia-model-db-net": ("agentgateway",),
     "papaia-replay-usage-net": ("agentgateway",),
+    # The registry and its key service (lib/connect_keys.py, ADR 0062).
+    "papaia-connect-keys-net": ("connect-keyservice",),
 }
 # Where the docs explain the pool and how to enlarge it.
 POOL_DOCS = "docs/network.md#address-range-of-the-networks"
