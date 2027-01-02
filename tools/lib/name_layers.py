@@ -46,7 +46,7 @@ REGISTER_PATH = Path(__file__).with_name("names_register.json")
 # The module prefixes of the kit's naming rule (`papaia_kit.names.ROLE_MODULES`), which the
 # snapshot does not carry; tests/test_name_layers.py compares them with the vendored kit.
 ROLE_MODULES = frozenset(
-    {"assist", "connect", "data", "flow", "manager", "me", "prefs", "studio", "work"}
+    {"assist", "connect", "data", "flow", "manager", "me", "messenger", "prefs", "studio", "work"}
 )
 # With the prefix of the add-on the core adds to the register (lib/names_supplement.py).
 MODULE_PREFIXES = ROLE_MODULES | names_supplement.ROLE_MODULES

@@ -359,7 +359,11 @@
         },
         "context": {"type": "integer", "minimum": 1024},
         "max_class": {"$ref": "#/$defs/DataClass"},
-        "test_backend": {"type": "boolean", "description": "true only in the test stack with the test switch."}
+        "test_backend": {"type": "boolean", "description": "true only in the test stack with the test switch."},
+        "target": {
+          "$ref": "#/$defs/Sha256",
+          "description": "Digest of what answers behind the alias. Compare it for equality only: it has no order and no meaning. Absent: what answers is not known."
+        }
       }
     },
     "Branding": {
