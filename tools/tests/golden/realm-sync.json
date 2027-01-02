@@ -10,6 +10,14 @@
     "operation": "update_realm"
    },
    {
+    "action": "languages of the pages set (de, en)",
+    "effect": "write",
+    "event": "config_changed",
+    "kind": "realm",
+    "name": "papaia",
+    "operation": "update_realm"
+   },
+   {
     "action": "created",
     "effect": "write",
     "event": "config_changed",
@@ -1952,6 +1960,14 @@
   "changes": [
    {
     "action": "settings corrected (accessTokenLifespan, bruteForceProtected, failureFactor, offlineSessionIdleTimeout, offlineSessionMaxLifespan, offlineSessionMaxLifespanEnabled, revokeRefreshToken)",
+    "effect": "write",
+    "event": "config_changed",
+    "kind": "realm",
+    "name": "papaia",
+    "operation": "update_realm"
+   },
+   {
+    "action": "languages of the pages set (de, en)",
     "effect": "write",
     "event": "config_changed",
     "kind": "realm",

@@ -71,6 +71,8 @@ NEW_REALM = {
     "failureFactor": 30,
     "waitIncrementSeconds": 60,
     "maxFailureWaitSeconds": 900,
+    "internationalizationEnabled": False,
+    "supportedLocales": [],
 }
 
 

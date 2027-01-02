@@ -564,6 +564,19 @@ the password never changed since the account was created, no password change pen
 variable is not set); `testuser` is disabled. `--check` reports such an account. An
 account whose password was changed is left alone.
 
+### Languages of the sign-in pages
+
+The pages of the bundled Keycloak (sign-in, password, consent, account) follow the language of
+the browser: German and English, and English for any other language. They show a menu to change
+it. `papaia-ctl realm sync` sets this (`internationalizationEnabled`, `supportedLocales` `de` and
+`en`, `defaultLocale` `en`) only in a realm in which none of the three is set. What you set in the
+admin console under "Realm settings", "Localization" stays: other languages, another default, and
+the switch turned off again, because Keycloak keeps the list of languages then.
+
+With an external identity provider (`AUTH_PROVIDER=external_oidc`) the core changes nothing
+there. Set it in that provider; in a Keycloak: "Realm settings", "Localization",
+"Internationalization" on, supported locales German and English, and your default.
+
 ### User events of the realm
 
 With the `lifecycle` profile, `papaia-ctl realm sync` sets the realm to store the user events

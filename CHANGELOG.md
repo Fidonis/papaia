@@ -31,6 +31,13 @@ based on merged pull requests; this file mirrors the published releases.
 
 ### Added
 
+- **The sign-in pages speak German and English.** All sign-in pages follow the browser's
+  language, German and English, default English, only where the operator has not set it. They were
+  English for everybody. This is a change for the whole platform: it concerns every page of the
+  bundled identity provider, which also shows a menu to change the language, and an existing
+  installation gets it with the next `papaia-ctl realm sync`. Languages an operator set in the
+  realm stay, also when they are turned off again. An external identity provider is not changed
+  (`docs/configuration.md`, "Languages of the sign-in pages").
 - **Consent of the person when an add-on gets a delegation** (manifest key `delegation_consent`,
   add-on contract generation 35). An add-on that holds delegations can have the identity provider
   ask the person, after the sign-in and with a sentence of the add-on in German and English. The

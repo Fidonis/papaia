@@ -646,6 +646,42 @@ def test_drift_in_a_realm_setting_is_reported_and_corrected():
     assert realm.realm["sslRequired"] == "external"
 
 
+LANGUAGE_KEYS = ("internationalizationEnabled", "supportedLocales", "defaultLocale")
+
+
+def test_a_realm_without_languages_gets_german_and_english():
+    realm = FakeRealm()
+    plan = _hardened_plan()
+    actions = [c.action for c in _run(realm, plan, apply=False)]
+    assert "languages of the pages set (de, en)" in actions
+    _run(realm, plan)
+    assert [realm.realm[key] for key in LANGUAGE_KEYS] == [True, ["de", "en"], "en"]
+    assert _run(realm, plan) == []
+
+
+@pytest.mark.parametrize(
+    "own",
+    [
+        {"internationalizationEnabled": True, "supportedLocales": ["fr"], "defaultLocale": "fr"},
+        {"internationalizationEnabled": True, "supportedLocales": [], "defaultLocale": None},
+        {"internationalizationEnabled": False, "supportedLocales": ["de", "en"],
+         "defaultLocale": "en"},
+    ],
+    ids=["other languages", "only the switch", "turned off again"],
+)
+def test_the_languages_an_operator_set_stay(own):
+    realm = FakeRealm()
+    realm.realm.update(own)
+    _run(realm, _hardened_plan())
+    assert {key: realm.realm[key] for key in LANGUAGE_KEYS} == own
+
+
+def test_the_realm_of_a_new_installation_has_the_languages():
+    realm = {"realm": "papaia"}
+    rh.apply_to_realm(realm, rh.load({}))
+    assert [realm[key] for key in LANGUAGE_KEYS] == [True, ["de", "en"], "en"]
+
+
 def _not_exchange(items: list[dict], plan: rs.Plan) -> list[dict]:
     """Profiles or policies of the realm without the exchange ones the sync owns."""
     owned = set(plan.policies) | set(plan.profiles)

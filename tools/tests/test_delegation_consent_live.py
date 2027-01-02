@@ -42,6 +42,8 @@ from tests.test_realm_sync_live import (  # noqa: F401
 
 PERSON = "consent-person"
 CALLBACK = f"{HOST}/engine/test-run/callback"
+# What a browser of a person sends by itself; no request names a language besides it.
+LANGUAGE = {"de": "de-DE,de;q=0.9,en-US;q=0.8,en;q=0.7", "en": "en-US,en;q=0.9"}
 
 
 @pytest.fixture(scope="module")
@@ -51,10 +53,8 @@ def realm():
     except urllib.error.HTTPError as exc:
         if exc.code != 404:
             raise
-    _admin("POST", "", {
-        "realm": "papaia", "enabled": True, "internationalizationEnabled": True,
-        "supportedLocales": ["de", "en"], "defaultLocale": "en",
-    })
+    # A realm as Keycloak makes it: the languages of its pages are the work of the sync.
+    _admin("POST", "", {"realm": "papaia", "enabled": True})
     password = secrets.token_urlsafe(18)
     _admin("POST", "/papaia/users", {
         "username": PERSON, "enabled": True, "email": f"{PERSON}@example.org",
@@ -75,16 +75,17 @@ def _plan(*, asking: bool) -> rs.Plan:
 
 
 class _Browser:
-    """One browser: its cookies, and the forms it is shown."""
+    """One browser: its language, its cookies, and the forms it is shown."""
 
-    def __init__(self, password: str) -> None:
-        self.password, self.cookies = password, {}
+    def __init__(self, password: str, language: str = LANGUAGE["de"]) -> None:
+        self.password, self.cookies, self.language = password, {}, language
         self.opener = urllib.request.build_opener(_NoRedirect)
 
     def _load(self, url: str, form: dict | None = None) -> tuple[str, str]:
         """(the page, "") or ("", the address the browser is sent to)."""
         data = urllib.parse.urlencode(form).encode() if form is not None else None
         request = urllib.request.Request(urllib.parse.urljoin(URL, url), data=data)
+        request.add_header("Accept-Language", self.language)
         request.add_header("Cookie", "; ".join(f"{k}={v}" for k, v in self.cookies.items()))
         try:
             answer = self.opener.open(request, timeout=10)
@@ -101,7 +102,6 @@ class _Browser:
         prompt: str,
         *,
         yes: bool = True,
-        language: str = "de",
         scope: str = SCOPE,
         challenge: str = "",
     ) -> tuple[list[str], str]:
@@ -109,7 +109,7 @@ class _Browser:
         query = {
             "client_id": HOLDER, "redirect_uri": CALLBACK, "response_type": "code",
             "scope": f"openid offline_access {scope}".strip(), "prompt": prompt,
-            "max_age": "300", "ui_locales": language, "code_challenge": challenge or _s256(),
+            "max_age": "300", "code_challenge": challenge or _s256(),
             "code_challenge_method": "S256",
         }
         page, to = self._load(
@@ -146,7 +146,7 @@ def test_the_person_is_asked_each_time_with_the_sentence_of_the_addon(realm):
     assert "error=access_denied" in to and "code=" not in to
 
     for language in ("de", "en"):
-        (first, page), to = browser.grant("login consent", language=language)
+        (first, page), to = _Browser(password, LANGUAGE[language]).grant("login consent")
         assert first == "password" and TEXTS[language] in page, language
         assert "code=" in to and "error" not in to
 

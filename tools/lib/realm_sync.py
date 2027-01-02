@@ -4532,6 +4532,14 @@ class _Reconciler(_Actions):
                 "",
                 {k: want[k] for k in drift},
             )
+        languages = rh.missing_languages(live)
+        if languages:
+            self.do(
+                Change("realm", kcs._REALM, "languages of the pages set (de, en)", "update_realm"),
+                "PUT",
+                "",
+                languages,
+            )
         shown = {**live, **want} if self.apply else live
         print(f"  {rh.describe(shown, settings.profile)}", flush=True)
 
