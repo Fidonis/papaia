@@ -1043,6 +1043,32 @@ Fehlercodes: [docs/extraction.md](../../extraction.md), Entscheidung:
 - **`papaia-ctl stop --profiles=rag`** stoppt auch den gemeinsamen Tika-Server bis zum
   nächsten `papaia-ctl start`; der Arbeitsplatz nimmt so lange nur Textdateien an.
 
+## Code-Sandbox
+
+Personen des Arbeitsplatzes lassen das Modell mit ausgeführtem Code rechnen und Daten
+auswerten: der Code läuft in einem Container des Kerns, die Person sieht die Ausgabe und lädt
+erzeugte Dateien herunter. Einzelheiten, Grenzen und Werkzeuge:
+[docs/sandbox.md](../../sandbox.md), Entscheidung:
+[ADR 0061](../../adr/0061-run-model-written-code-in-a-sandbox-without-privileges.md).
+
+- **Aus, bis der Betreiber sie einschaltet:** `papaia-ctl setup --sandbox`, danach
+  `papaia-ctl start`. Freigabe wie bei jedem Werkzeugserver:
+  `papaia-ctl pairing approve --client=papaia-work --audience=mcp-sandbox --effects=rx`,
+  dann genehmigt ein Arbeitsplatz-Admin den Server `sandbox.code`.
+- **Ohne Privilegien:** kein Docker-Socket, kein privilegierter Container, keine Capability.
+  Die Ausführungscontainer haben kein Netz, keine Geheimnisse und keine Konfiguration; Zeit,
+  Speicher, Prozesse und Dateigrößen sind begrenzt.
+- **Was nicht geschützt ist:** eine Lücke im Linux-Kern, den Sandbox und Host teilen, und
+  Seitenkanäle des Prozessors. Wer mehr braucht, betreibt den Ausführungsdienst mit einer
+  Laufzeit wie gVisor oder Kata (nicht vom Projekt getestet).
+- **Netz nur auf Wunsch:** `SANDBOX_NETWORK_ALLOW` (Wurzel-`.env`) nennt Hosts; dann fragt
+  der Arbeitsplatz vor jedem Aufruf mit Netz nach, und der Verkehr geht nur über
+  `papaia-egress`. Die Freigabe braucht dafür die Wirkungen `rwx`.
+- **Dateien** liegen nur im Arbeitsspeicher, je Person und Gespräch getrennt, und
+  verschwinden nach vier Stunden ohne Nutzung oder bei einem Neustart.
+- **Größe:** je Ausführungscontainer bis zu `SANDBOX_MEMORY_MB` (1024) Arbeitsspeicher, in der
+  Vorgabe zwei Container (`SANDBOX_EXECUTORS`); das Image belegt rund 500 MB.
+
 ## Vorlagen für den Arbeitsplatz
 
 Eine Vorlage ist ein vorbereiteter Assistent: Anweisungen, eine Auswahl von Werkzeugen und ein
