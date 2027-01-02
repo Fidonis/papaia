@@ -119,11 +119,7 @@ based on merged pull requests; this file mirrors the published releases.
   `aud-papaia-messenger-me` as an optional scope at sign-in and exchanges no token.
   The add-on gets the audit certificate of the source `papaia-messenger`, and under the
   security profile `kritis` the proxy and the catalog reach it over TLS of the platform CA
-  only. The vendored papaia-kit release does not list its names (clients, audience, roles,
-  service account) and its purpose yet, so the core adds them from a file of its own,
-  `tools/lib/names_supplement.json`. The file can name nothing but names of this one
-  add-on, never replaces an entry of the kit and goes with the kit release that lists them;
-  every other unknown name starting with `papaia-` is refused as before. The names
+  only. Its names and its purpose come with the vendored papaia-kit 0.7.0. The names
   `messenger` and `messenger-*` are taken from now on: an add-on from another catalog
   cannot use them as its namespace. While no bill of materials lists the add-on,
   `addon install --accept-unlisted-images` confirms its files, as for Data (#1085).

@@ -7,10 +7,8 @@ the vendored kit builds it, and the form the kit's `has_exchange_prefix()` recog
 The CI checks the section against the vendored kit (tests/test_kit_names.py).
 
 This module never assembles a scope name: `exchange_scope()` looks it up, and a name
-that is not a registered audience has none. The scope of an audience in
-`names_supplement.json` is written there, and the tests compare it with the kit. The
-audience of an installed add-on is in no snapshot (ADR 0049): `installed_exchange_scope()`
-has the vendored kit build its scope.
+that is not a registered audience has none. The audience of an installed add-on is in no
+snapshot (ADR 0049): `installed_exchange_scope()` has the vendored kit build its scope.
 """
 
 from __future__ import annotations
@@ -19,8 +17,6 @@ import json
 import re
 from dataclasses import dataclass
 from pathlib import Path
-
-from . import names_supplement
 
 SNAPSHOT_PATH = Path(__file__).with_name("names_register.json")
 SECTION = "exchange_scopes"
@@ -106,8 +102,7 @@ class ExchangeScopes:
 
 
 def load(path: Path = SNAPSHOT_PATH) -> ExchangeScopes:
-    document = json.loads(path.read_text(encoding="utf-8"))
-    return ExchangeScopes.from_snapshot(names_supplement.extend(document))
+    return ExchangeScopes.from_snapshot(json.loads(path.read_text(encoding="utf-8")))
 
 
 _SCOPES = load()

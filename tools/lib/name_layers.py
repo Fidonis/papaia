@@ -35,8 +35,6 @@ from pathlib import Path
 
 import yaml
 
-from . import names_supplement
-
 CATALOG_FORMAT = "papaia.catalog-names/1"
 INSTALLATION_FORMAT = "papaia.names-installation/1"
 TOMBSTONES_FORMAT = "papaia.names-tombstones/1"
@@ -48,8 +46,6 @@ REGISTER_PATH = Path(__file__).with_name("names_register.json")
 ROLE_MODULES = frozenset(
     {"assist", "connect", "data", "flow", "manager", "me", "messenger", "prefs", "studio", "work"}
 )
-# With the prefix of the add-on the core adds to the register (lib/names_supplement.py).
-MODULE_PREFIXES = ROLE_MODULES | names_supplement.ROLE_MODULES
 # First segments no namespace may take.
 RESERVED_PREFIXES = frozenset({"papaia", "svc", "mcp", "aud"})
 # Roles of the platform a service account of any module may hold.
@@ -132,7 +128,7 @@ class Platform:
 
 def platform_from(document: Mapping) -> Platform:
     """The `Platform` of a register snapshot document."""
-    modules = set(MODULE_PREFIXES) | {f"papaia-{m}" for m in MODULE_PREFIXES}
+    modules = set(ROLE_MODULES) | {f"papaia-{m}" for m in ROLE_MODULES}
     kinds: dict[str, set[str]] = {}
     for entry in document["entries"]:
         name, kind, owner = entry["name"], entry["kind"], entry["owner"]
@@ -158,8 +154,7 @@ def platform_from(document: Mapping) -> Platform:
 
 @lru_cache(maxsize=4)
 def platform(path: Path = REGISTER_PATH) -> Platform:
-    document = json.loads(path.read_text(encoding="utf-8"))
-    return platform_from(names_supplement.extend(document))
+    return platform_from(json.loads(path.read_text(encoding="utf-8")))
 
 
 def core_reserved(repo_root: Path) -> frozenset[str]:

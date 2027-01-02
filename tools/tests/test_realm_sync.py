@@ -372,6 +372,27 @@ def test_a_manifest_may_declare_a_delegation_lifetime_up_to_365_days(delegation)
     assert "flow-engine" in plan.clients
 
 
+def _register_with_the_messenger() -> rs.Register:
+    """The register with the names of papaia-messenger. The vendored register brings them
+    with the kit release that lists them; an entry it already has stays as it is."""
+    data = json.loads(rs.REGISTER_PATH.read_text(encoding="utf-8"))
+    known = {(e["name"], e["kind"]) for e in data["entries"]}
+    owner = "papaia-messenger"
+    data["entries"] += [
+        e for e in (
+            {"name": "papaia-messenger-gate", "kind": "client", "owner": owner,
+             "token_exchange": True},
+            {"name": "papaia-messenger-ui", "kind": "client", "owner": owner},
+            {"name": "papaia-messenger-me", "kind": "client", "owner": owner},
+            {"name": "papaia-messenger-me", "kind": "audience", "owner": owner},
+            {"name": "messenger-member", "kind": "role", "owner": owner},
+            {"name": "messenger-admin", "kind": "role", "owner": owner},
+        )
+        if (e["name"], e["kind"]) not in known
+    ]
+    return rs.Register(data)
+
+
 def _messenger(purposes: list[str]) -> rs.Module:
     return rs.Module(
         "papaia-messenger",
@@ -388,7 +409,7 @@ def _messenger(purposes: list[str]) -> rs.Module:
 
 
 def test_the_messenger_holds_delegations_at_its_gate():
-    register = rs.load_register()
+    register = _register_with_the_messenger()
     plan = rs.build_plan(register, [_messenger(["messenger.start"])], [])
     holders = {c for c, spec in plan.clients.items() if "offline_access" in spec.optional_scopes}
     assert holders == {"papaia-messenger-gate"}
@@ -397,7 +418,7 @@ def test_the_messenger_holds_delegations_at_its_gate():
 @pytest.mark.parametrize("purpose", ["flow.run", "assist.tools"])
 def test_the_messenger_holds_no_purpose_of_another_holder(purpose):
     with pytest.raises(rs.RealmSyncError, match=f"{purpose} belongs to papaia-"):
-        rs.build_plan(rs.load_register(), [_messenger([purpose])], [])
+        rs.build_plan(_register_with_the_messenger(), [_messenger([purpose])], [])
 
 
 def test_no_other_module_holds_the_purpose_of_the_messenger():
@@ -406,11 +427,14 @@ def test_no_other_module_holds_the_purpose_of_the_messenger():
         _plan([_flow(delegation=delegation)])
 
 
-def test_the_pages_of_the_messenger_sign_in_for_the_audience_of_its_module_api():
+def test_the_pages_of_the_messenger_sign_in_for_the_audience_of_its_module_api(monkeypatch):
     """Like Flow's console: an optional scope from the declaration, without a pairing. The
     client of the pages is neither the bearer-only one of the audience nor the gate."""
-    scope = "aud-papaia-messenger-me"
-    register = rs.load_register()
+    known, scope = rs.exchange_scope, "aud-papaia-messenger-me"
+    monkeypatch.setattr(
+        rs, "exchange_scope", lambda a: scope if a == "papaia-messenger-me" else known(a)
+    )
+    register = _register_with_the_messenger()
     messenger = _messenger(["messenger.start"])
     messenger.exposes.append(
         {"id": "messenger.me", "kind": "me", "identity": ["person"],

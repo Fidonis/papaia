@@ -234,7 +234,6 @@ from . import (
     kit_names,
     memory_profile,
     name_layers,
-    names_supplement,
     uninstall_journal,
 )
 from . import client_addresses as ca
@@ -942,7 +941,7 @@ def audience_claim_refusal(
 def load_register(path: Path = REGISTER_PATH, *, config_dir: Path | None = None) -> Register:
     """The naming register of the platform; with `config_dir`, also the confirmed names of
     the add-ons installed there (ADR 0049). RealmSyncError where that layer cannot be used."""
-    data = names_supplement.extend(json.loads(path.read_text(encoding="utf-8")))
+    data = json.loads(path.read_text(encoding="utf-8"))
     known = {(e["name"], e["kind"]) for e in data["entries"]}
     extra = [dict(e) for e in PROFILE_ENTRIES if (e["name"], e["kind"]) not in known]
     register = Register({**data, "entries": [*data["entries"], *extra]})

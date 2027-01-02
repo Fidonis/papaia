@@ -24,7 +24,7 @@ import json
 from functools import cache
 from pathlib import Path
 
-from . import names_supplement, schema_check
+from . import schema_check
 
 SCHEMA_DIR = Path(__file__).resolve().parent.parent / "schemas" / "kit"
 EXPOSES_SCHEMA = "exposes.v1.schema.json"
@@ -38,10 +38,7 @@ class ExposesError(ValueError):
 
 @cache
 def load_schema(name: str) -> dict:
-    schema = json.loads((SCHEMA_DIR / name).read_text(encoding="utf-8"))
-    if name == EXPOSES_SCHEMA:
-        return names_supplement.extend_exposes_schema(schema)
-    return schema
+    return json.loads((SCHEMA_DIR / name).read_text(encoding="utf-8"))
 
 
 def check(section: object, where: str) -> None:
