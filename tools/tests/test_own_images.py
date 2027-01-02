@@ -57,6 +57,8 @@ def test_the_core_builds_its_own_images_for_the_services_that_run_its_code():
         "ghcr.io/fidonis/papaia-memory",
         "ghcr.io/fidonis/papaia-extract",
         "ghcr.io/fidonis/papaia-websearch",
+        "ghcr.io/fidonis/papaia-sandbox",
+        "ghcr.io/fidonis/papaia-sandbox-executor",
     }
     assert declared["ghcr.io/fidonis/papaia-memory"].services == (
         "papaia-memory",
@@ -76,6 +78,9 @@ def test_the_core_builds_its_own_images_for_the_services_that_run_its_code():
     )
     assert declared["ghcr.io/fidonis/papaia-people"].services == ("papaia-people",)
     assert declared["ghcr.io/fidonis/papaia-websearch"].services == ("mcp-websearch",)
+    assert declared["ghcr.io/fidonis/papaia-sandbox"].services == ("mcp-sandbox",)
+    assert declared["ghcr.io/fidonis/papaia-sandbox-executor"].services == (
+        "papaia-sandbox-executor",)
     assert declared["ghcr.io/fidonis/papaia-chat-relay"].services == ("papaia-chat-relay",)
     assert declared["ghcr.io/fidonis/papaia-docker-gate"].services == ("papaia-docker-gate",)
     assert declared["ghcr.io/fidonis/papaia-extract"].services == ("papaia-extract",)
@@ -167,6 +172,7 @@ DEBIAN_IMAGES = {
     "ghcr.io/fidonis/papaia-chat-relay",
     "ghcr.io/fidonis/papaia-docker-gate",
     "ghcr.io/fidonis/papaia-extract",
+    "ghcr.io/fidonis/papaia-sandbox-executor",
 }
 
 
@@ -237,7 +243,7 @@ ALPINE_FIXES: dict[str, str | dict[str, str]] = {
 }
 ALPINE_FIXED_BASES: frozenset[str] = frozenset()
 ALPINE_IMAGES = {"ghcr.io/fidonis/papaia-audit", "ghcr.io/fidonis/papaia-memory",
-                 "ghcr.io/fidonis/papaia-websearch"}
+                 "ghcr.io/fidonis/papaia-websearch", "ghcr.io/fidonis/papaia-sandbox"}
 
 
 def alpine_fixes(arch: str) -> dict[str, str]:

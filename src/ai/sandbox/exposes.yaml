@@ -1,0 +1,114 @@
+# Catalog declaration of the core profile `sandbox` (contract generation 7, schema
+# exposes.v1; docs/sandbox.md, ADR 0061).
+#
+# The profile has no add-on manifest, so its surface is declared here under the same key as
+# an add-on's `exposes:`. `papaia-ctl catalog render` reads this file while the profile is
+# active and renders the entry into $PAPAIA_CONFIG_DIR/platform/services.json.
+# `address.service` names the service of this directory's docker-compose.yml.
+#
+# The operations are the tools the server reports (gateway/gateway.py); a test keeps the two
+# alike. `run_code` and `list_files` are `read`: they change nothing but the person's own
+# temporary files, and the code has no network. `run_code_online` is `write`: what the code
+# reads can leave the installation, so the person confirms each call, and no file above
+# `internal` goes into it. The file endpoints (/files) belong to the same entry.
+exposes:
+  - id: sandbox.code
+    kind: mcp
+    title: {de: "Code ausführen", en: "Run code"}
+    description:
+      de: "Python-Code für Berechnungen und Auswertungen in einer abgeschotteten Umgebung ausführen, mit den Dateien des Gesprächs. Der Code hat ohne Freigabe des Betreibers kein Netz und keinen Zugriff auf andere Dienste. Jede Ausführung wird der Person im Protokoll zugeordnet, ohne den Code und die Dateien."
+      en: "Run Python code for calculations and analyses in an isolated environment, with the files of the conversation. Without the operator's release the code has no network and no access to other services. The audit assigns every run to the person, without the code and the files."
+    address: {service: mcp-sandbox, port: 8443, scheme: https, path: /mcp}
+    audience: mcp-sandbox
+    identity: [person]
+    standard_operations: [describe_access, check_access]
+    operations:
+      - name: run_code
+        version: 1
+        title: {de: "Code ausführen", en: "Run code"}
+        via: tools
+        effect: read
+        retry: safe
+        timeout: 150s
+        input_schema:
+          type: object
+          additionalProperties: false
+          required: [code]
+          properties:
+            code: {type: string, minLength: 1, maxLength: 100000, pattern: "\\S"}
+            timeout_seconds: {type: integer, minimum: 1, maximum: 600}
+        output_schema: {type: object}
+        data_class_max: professional_secret
+        rights_check: server
+      - name: run_code_online
+        version: 1
+        title: {de: "Code mit Netzzugriff ausführen", en: "Run code with network access"}
+        via: tools
+        effect: write
+        # Never repeated by a client on its own, and it names no existing object.
+        retry: at_most_once
+        resource: {type: sandbox}
+        timeout: 150s
+        input_schema:
+          type: object
+          additionalProperties: false
+          required: [code]
+          properties:
+            code: {type: string, minLength: 1, maxLength: 100000, pattern: "\\S"}
+            timeout_seconds: {type: integer, minimum: 1, maximum: 600}
+        output_schema: {type: object}
+        data_class_max: internal
+        rights_check: server
+      - name: list_files
+        version: 1
+        title: {de: "Dateien des Gesprächs auflisten", en: "List the files of the conversation"}
+        via: tools
+        effect: read
+        retry: safe
+        input_schema:
+          type: object
+          additionalProperties: false
+          properties: {}
+        output_schema: {type: object}
+        data_class_max: professional_secret
+        rights_check: server
+      - name: describe_access
+        version: 1
+        title: {de: "Eigenen Zugriff beschreiben", en: "Describe own access"}
+        via: tools
+        effect: read
+        retry: safe
+        input_schema:
+          type: object
+          additionalProperties: false
+          properties: {}
+        output_schema: {type: object}
+        data_class_max: internal
+        rights_check: server
+      - name: check_access
+        version: 1
+        title: {de: "Zugriff prüfen", en: "Check access"}
+        via: tools
+        effect: check
+        retry: safe
+        resource: {type: sandbox, id_field: resources}
+        input_schema:
+          type: object
+          additionalProperties: false
+          required: [resources, right]
+          properties:
+            resources:
+              type: array
+              minItems: 1
+              maxItems: 100
+              items:
+                type: object
+                additionalProperties: false
+                required: [type, id]
+                properties:
+                  type: {enum: [sandbox]}
+                  id: {type: string, minLength: 1, maxLength: 255}
+            right: {enum: [read, write, delete]}
+        output_schema: {type: object}
+        data_class_max: internal
+        rights_check: server

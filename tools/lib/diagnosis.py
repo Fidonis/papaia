@@ -52,6 +52,7 @@ MODULE_NAMES = {
     "paperless": "Paperless",
     "knowledge-map": "Wissenslandkarte",
     "memory": "Gedächtnis",
+    "sandbox": "Code-Sandbox",
 }
 
 # Roles (`de.fidonis.role`) of the core services the sentences name.
