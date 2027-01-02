@@ -262,8 +262,9 @@ def _plain_label(value: object) -> bool:
 
 def _own_name(value: str, module: str, services: set[object]) -> bool:
     """Whether an add-on `module` may have a server certificate for the DNS name `value`:
-    one plain label (`_plain_label`) that is the name of one of its own services (`services`)
-    or its own name, and nothing else. A prefix (`<module>-`) would let an add-on take the
+    one plain label (`_plain_label`) that is the name of one of its own services or a name one
+    of them declares for itself in its compose file (an alias, `services` holds both) or its
+    own name, and nothing else. A prefix (`<module>-`) would let an add-on take the
     names another one may want later (`foo` takes `foo-bar-api`, and the add-on `foo-bar` is
     then refused). A certificate of the platform CA proves the name of a service, and the
     core's services trust the platform CA next to the public roots for calls to the outside:
@@ -280,13 +281,15 @@ def parse_request(
     addon: bool = False,
     profiles: set[str] | None = None,
     compose: Collection[str] | None = None,
+    aliases: Collection[str] = (),
     taken: Collection[str] = (),
     judge_names: bool = True,
 ) -> list[ServiceRequest]:
     """The service requests of one `pki:` block; `source` names the file in messages.
     `profiles` are the active profiles a core request's `client.with_profiles` is held to.
 
-    For an add-on, `compose` are the services its compose file declares and `taken` the names
+    For an add-on, `compose` are the services its compose file declares, `aliases` the names
+    its services declare for themselves there, and `taken` the names
     the core and the other modules hold (`taken_names`, name to holder): a request names a
     service of the add-on, and neither it nor a DNS name of it is a taken name. Without
     `compose` the block alone is judged (a manifest read without its folder). Without
@@ -353,8 +356,15 @@ def parse_request(
             for value in names:
                 if not isinstance(value, str) or not _DNS_RE.match(value):
                     raise PkiError(f"{where}.server.dns: {value!r} is not a DNS name")
+                # Without the compose file (a manifest read without its folder) the block alone
+                # is judged: whether a name is the add-on's own is for the run that has it.
                 if addon and judge_names and (
-                    value in held or not _own_name(value, module, own_services)
+                    value in held
+                    or not _plain_label(value)
+                    or (
+                        compose is not None
+                        and not _own_name(value, module, own_services | set(aliases))
+                    )
                 ):
                     whose = f"; {value!r} is a name of {held[value]}" if value in held else ""
                     raise PkiError(
@@ -413,13 +423,14 @@ def request_context(
     that precede this one count as holders (`taken_names`)."""
     found: dict = {}
     if addon_path is not None:
-        services, why = _read_compose(addon_path)
-        if services is None:
+        services, aliases, why = _compose_names(addon_path)
+        if why:
             raise ComposeUnknown(
                 f"add-on '{name}': the services of its compose file cannot be determined "
                 f"({why}), so the names it asks certificates for cannot be judged"
             )
         found["compose"] = services
+        found["aliases"] = aliases
     if config_dir is not None and repo_root is not None:
         found["taken"] = taken_names(config_dir, repo_root, name, by_precedence=by_precedence)
     return found
@@ -432,7 +443,7 @@ _INCLUDE_FILES = 64
 _COMPOSE_BYTES = 1024 * 1024
 
 
-def _read_compose(addon_path: Path) -> tuple[set[str] | None, str]:
+def _compose_names(addon_path: Path) -> tuple[set[str], set[str], str]:
     """The services of the compose file in `addon_path` with those of the files it includes,
     as Compose reads it: `!override` is read as its value, and a key under `!reset` is not
     there, so a service `evil: !reset {}` is not one of the add-on's
@@ -443,6 +454,7 @@ def _read_compose(addon_path: Path) -> tuple[set[str] | None, str]:
     that is not there, is no regular file, lies outside the add-on's folder (symbolic links
     resolved) or is too large, a remote one or a path with a variable."""
     services: set[str] = set()
+    found_aliases: set[str] = set()
     seen: set[Path] = set()
 
     top = addon_path.resolve()
@@ -476,6 +488,8 @@ def _read_compose(addon_path: Path) -> tuple[set[str] | None, str]:
         if found is not None and not isinstance(found, dict):
             return f"{path.name}: `services` is not a mapping"
         services.update(str(key) for key in found or ())
+        for body in (found or {}).values():
+            found_aliases.update(_service_aliases(body))
         listed = doc.get("include")
         if listed is None:
             return ""
@@ -494,6 +508,12 @@ def _read_compose(addon_path: Path) -> tuple[set[str] | None, str]:
         return ""
 
     problem = read(addon_path / "docker-compose.yml", 0)
+    return (set(), set(), problem) if problem else (services, found_aliases, "")
+
+
+def _read_compose(addon_path: Path) -> tuple[set[str] | None, str]:
+    """The services of the add-on's compose file (`_compose_names`), or (None, why)."""
+    services, _, problem = _compose_names(addon_path)
     return (None, problem) if problem else (services, "")
 
 
@@ -501,6 +521,14 @@ def compose_services(addon_path: Path) -> set[str] | None:
     """The services of an add-on's compose file (`_read_compose`); None when they cannot be
     determined."""
     return _read_compose(addon_path)[0]
+
+
+def compose_aliases(addon_path: Path) -> set[str]:
+    """The names the services of an add-on's compose file answer to besides their own: the
+    aliases on their networks, `container_name` and `hostname` (`${VAR:-default}` read as the
+    default). Empty where the file cannot be read."""
+    _, aliases, problem = _compose_names(addon_path)
+    return set() if problem else aliases
 
 
 def _installed(
@@ -637,7 +665,7 @@ def taken_names(
     """The service and DNS names an add-on must not hold a certificate for, each with its
     holder: the names the core holds (its catalogue, its compose files, its PKI requests),
     the names another add-on holds a request for (`holders`) and the services of its compose
-    file (`_read_compose`, `include:` followed). Only the add-ons `_installed` hold names;
+    file (`_compose_names`, aliases included). Only the add-ons `_installed` hold names;
     `exclude` is the add-on itself. With `by_precedence` (a run that issues, not an install)
     of two add-ons with a name in common the one with a certificate issued for it keeps the
     name, or else the earlier one: the other gives way and the holder is not affected.
@@ -649,7 +677,7 @@ def taken_names(
         names.setdefault(name, who)
     gives_way = _yielding(config_dir, exclude, by_precedence)
     for other, folder, earlier in _installed(config_dir, repo_root, exclude):
-        for service in sorted(compose_services(folder) or ()):
+        for service in sorted((compose_services(folder) or set()) | compose_aliases(folder)):
             if gives_way(other, earlier, service):
                 names.setdefault(service, f"add-on '{other}'")
     return names
