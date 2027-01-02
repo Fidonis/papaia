@@ -552,9 +552,9 @@ def _compose_names(addon_path: Path) -> tuple[set[str], set[str], str]:
     try:
         top = addon_path.resolve()
         problem = read(addon_path / "docker-compose.yml", 0)
-    except (OSError, RuntimeError, ValueError, TypeError) as exc:
+    except Exception as exc:
         # Whatever the file system or the parser makes of the files of one add-on stays
-        # with it.
+        # with it: the YAML constructors raise more than parse errors.
         problem = f"docker-compose.yml cannot be read ({type(exc).__name__})"
     return (set(), set(), problem) if problem else (services, found_aliases, "")
 
@@ -632,7 +632,7 @@ def _manifest(folder: Path) -> tuple[dict | None, str | None]:
     path = folder / "papaia-app.yaml"
     try:
         manifest, reason = deployment.load_addon_manifest(folder)
-    except (OSError, RecursionError, TypeError, ValueError) as exc:
+    except Exception as exc:  # as in `_compose_names`: any fault of one add-on's file
         return None, f"{path} cannot be read ({type(exc).__name__})."
     if manifest is not None and not isinstance(manifest, dict):
         return None, f"{path} is not a mapping."

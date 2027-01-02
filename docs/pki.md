@@ -246,8 +246,8 @@ for that add-on earlier is not left in
 use: its `tls` and `client` keys and certificates are renamed in their directory to
 `tls.key.held`, `tls.crt.held` and the like, which no service reads, with owner and mode as
 they were; the CA's files are never touched and a later run does the same again without
-effect. A manifest that cannot be read, or a compose file whose services cannot be
-determined (a file edited after the install), sets nothing aside: the certificates the
+effect. A manifest that cannot be read or is no mapping, or a compose file whose services
+cannot be determined (a file edited after the install), sets nothing aside: the certificates the
 add-on has stay as they are and are not renewed, and the warning says so; the names they were
 issued for stay that add-on's meanwhile (the inventory marks such a request `keep`). The
 inventory lists the request with the state `held` and the reason, `papaia-ctl pki status` names it as needing

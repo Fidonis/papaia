@@ -1455,6 +1455,9 @@ _BROKEN_COMPOSE = {
     "date": "x-note: 2024-13-45\nservices:\n  api: {}\n",
     "nesting": f"x-deep: {_NESTED}\nservices:\n  api: {{}}\n",
     "include": 'include:\n  - "a\\0b"\nservices:\n  api: {}\n',
+    "tagged bool": "x-note: !!bool maybe\nservices:\n  api: {}\n",
+    "tagged int": 'x-note: !!int ""\nservices:\n  api: {}\n',
+    "tagged time": "x-note: !!timestamp soon\nservices:\n  api: {}\n",
 }
 
 
@@ -1486,7 +1489,11 @@ def test_a_compose_file_the_reader_fails_on_stays_with_its_add_on(install, fault
     b"x-note: 2024-13-45\n",
     f"x-deep: {_NESTED}\n".encode(),
     b"\xff\xfe\x00",
-], ids=["list", "text", "date", "nesting", "encoding"])
+    b"x-note: !!bool maybe\n",
+    b'x-note: !!int ""\n',
+    b"x-note: !!timestamp soon\n",
+], ids=["list", "text", "date", "nesting", "encoding", "tagged bool", "tagged int",
+        "tagged time"])
 def test_a_manifest_that_cannot_be_read_as_a_mapping_stays_with_its_add_on(install, content):
     folder = _install_later(install, "acme", ["api"], _block("api", ["api"]))
     (folder / "papaia-app.yaml").write_bytes(content)
