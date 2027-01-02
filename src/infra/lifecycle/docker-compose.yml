@@ -53,7 +53,7 @@ services:
   # below runs as written.
   papaia-lifecycle-init:
     logging: *papaia-logging
-    image: ghcr.io/fidonis/papaia-lifecycle:1.16.2@sha256:bb35753a43bc1c25a5b42ad3e8b7488bf757c16fb81f21d943c9de068f566644
+    image: ghcr.io/fidonis/papaia-lifecycle:1.16.2@sha256:f83099abadc92183cb265ab316b7a7e00b22618180eda6f38d6811e762e00414
     restart: "no"
     user: "0:0"
     # The mode is set only while root still owns a folder (a fresh volume): after the
@@ -95,7 +95,7 @@ services:
     # The core's own image (Dockerfile next to this file, compat/own-images.yaml): one
     # standard-library Python file on a pinned Python base, which brings the openssl
     # command line (Ed25519, ES256). Built, signed and pinned by tools/build-images.
-    image: ghcr.io/fidonis/papaia-lifecycle:1.16.2@sha256:bb35753a43bc1c25a5b42ad3e8b7488bf757c16fb81f21d943c9de068f566644
+    image: ghcr.io/fidonis/papaia-lifecycle:1.16.2@sha256:f83099abadc92183cb265ab316b7a7e00b22618180eda6f38d6811e762e00414
     restart: unless-stopped
     depends_on:
       papaia-lifecycle-init:
@@ -205,7 +205,7 @@ services:
   # the maintenance page; the proxy's own administration host stays open.
   papaia-startgate-check:
     logging: *papaia-logging
-    image: ghcr.io/fidonis/papaia-lifecycle:1.16.2@sha256:bb35753a43bc1c25a5b42ad3e8b7488bf757c16fb81f21d943c9de068f566644
+    image: ghcr.io/fidonis/papaia-lifecycle:1.16.2@sha256:f83099abadc92183cb265ab316b7a7e00b22618180eda6f38d6811e762e00414
     restart: unless-stopped
     command:
       - python3
