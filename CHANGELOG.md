@@ -39,8 +39,10 @@ based on merged pull requests; this file mirrors the published releases.
   or `d` needs a second host account while `approvals.four_eyes` is on. The service account
   of an installed add-on may now ask for such an audience in its manifest: `addon install`,
   `upgrade` and `rollback` show the request with the names and record it when they are
-  confirmed, where they refused every foreign audience before. Without a grant nothing
-  changes (`docs/architecture.md`, "Service grants").
+  confirmed, where they refused every foreign audience before. The way back of a failed
+  upgrade takes back only the rows the upgrade wrote, as it wrote them, and an interrupted
+  step puts back the names and the grants. Without a grant nothing changes
+  (`docs/architecture.md`, "Service grants").
 - **Exact egress hosts set by the operator** (add-on contract generation 33). An add-on that
   declares a frame under `networks.egress.operator_hosts` (`*.example.org`) gets the exact hosts
   the operator lists for it in `security/egress-operator-hosts.yaml`, on port 443, for hosts

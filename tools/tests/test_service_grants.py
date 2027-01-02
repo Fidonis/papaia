@@ -1214,6 +1214,97 @@ def test_the_way_back_leaves_a_decision_taken_since(host):
     assert _states_of(host["config"]) == [("svc-flow-events", MSSQL, "revoked")]
 
 
+ACME_AUD = "mcp-acme"
+
+
+def _version_two(where: dict, *edits) -> None:
+    where["v2"] = _acme(where["tmp"] / "v2" / "acme", "1.1.0")
+    for edit in edits:
+        edit(where["v2"])
+
+
+def _grant_to_acme(where: dict) -> None:
+    """The operator lets a platform account reach the audience the add-on serves."""
+    register = rs.reading_register(where["config"])
+    offered = service_grants.offers(where["config"], where["repo"], register)
+    service_grants.decide(where["config"], register, offered, "svc-flow-events", ACME_AUD,
+                          ("r",), person="host:anna")
+
+
+def test_a_revoke_by_another_operator_during_the_step_is_not_put_back(
+    asking, capsys, monkeypatch
+):
+    """The rows a step changed were taken from a comparison of the file before and after,
+    read outside the lock: a revoke another operator made while the step ran counted as the
+    step's own change, and the way back made the revoked grant active again."""
+    _ask(asking, CONNECT)
+    assert cli_addon.cmd_addon_install(_args(asking, accept_names=_hash(asking, capsys))) == 0
+    _grant_to_acme(asking)
+    _version_two(asking, lambda f: _rename_account(f, "svc-acme-sync", "svc-acme-other"))
+    original = service_grants.forget
+
+    def racing(*args, **kwargs):
+        service_grants.revoke(asking["config"], rs.reading_register(asking["config"]),
+                              "svc-flow-events", ACME_AUD, person="host:berta")
+        return original(*args, **kwargs)
+
+    with monkeypatch.context() as patched:
+        patched.setattr(service_grants, "forget", racing)
+        _confirmed_upgrade(asking, capsys)
+    assert ("svc-flow-events", ACME_AUD, "revoked") in _states(asking)
+    assert cli_addon.cmd_addon_rollback_apply(_args(asking, automatic=True)) == 0
+    assert ("svc-flow-events", ACME_AUD, "revoked") in _states(asking)
+
+
+def test_a_revoke_of_the_row_the_step_wrote_is_not_deleted_by_the_way_back(
+    asking, capsys, monkeypatch
+):
+    """The row the step wrote was revoked before the step read the file again, so the way back
+    found it "as the step left it" and deleted it; the next upgrade then recorded the request
+    again as confirmed."""
+    assert cli_addon.cmd_addon_install(_args(asking, accept_names=_hash(asking, capsys))) == 0
+    accepted = _asking_v2(asking, capsys)
+    apply = _args(asking, path=str(asking["v2"]), accept_names=accepted)
+    original = service_grants.record_requests
+
+    def then_revoked(*args, **kwargs):
+        lines = original(*args, **kwargs)
+        _revoke(asking)  # another operator, after the row was written
+        return lines
+
+    with monkeypatch.context() as patched:
+        patched.setattr(service_grants, "record_requests", then_revoked)
+        assert cli_addon.cmd_addon_upgrade_apply(apply) == 0
+    assert _states(asking) == [("svc-acme-sync", CONNECT, "revoked")]
+    assert cli_addon.cmd_addon_rollback_apply(_args(asking, automatic=True)) == 0
+    assert _states(asking) == [("svc-acme-sync", CONNECT, "revoked")]
+
+
+def test_an_interrupt_between_the_names_and_the_grants_puts_both_back(
+    asking, capsys, monkeypatch
+):
+    """Only errors were caught: an interrupt left the names confirmed and the row recorded,
+    and the next run found nothing to ask for."""
+    assert cli_addon.cmd_addon_install(_args(asking, accept_names=_hash(asking, capsys))) == 0
+    before = _records(asking).provenance["acme"].content
+    accepted = _asking_v2(asking, capsys)
+    apply = _args(asking, path=str(asking["v2"]), accept_names=accepted)
+    original = service_grants.record_requests
+
+    def then_interrupted(*args, **kwargs):
+        original(*args, **kwargs)
+        raise KeyboardInterrupt
+
+    with monkeypatch.context() as patched:
+        patched.setattr(service_grants, "record_requests", then_interrupted)
+        with pytest.raises(KeyboardInterrupt):
+            cli_addon.cmd_addon_upgrade_apply(apply)
+    assert _records(asking).provenance["acme"].content == before
+    assert _grants_recorded(asking) == []
+    assert cli_addon.cmd_addon_upgrade_apply(apply) == 0
+    assert _grants_recorded(asking) == [("svc-acme-sync", CONNECT, True)]
+
+
 # ── what is shown, and what a refusal leaves behind ─────────────────────────
 
 

@@ -1243,9 +1243,10 @@ def _record_names_and_grants(
     grants of accounts and to audiences the version no longer declares are removed. A
     confirmation recorded before decides nothing again, and a grant the operator revoked is
     not recorded again by it. A grant of a write waits for a second host account while
-    approvals.four_eyes is on. Where the grants cannot be changed, neither the names nor a
-    part of the change stays, so the next run asks again. Returns what changed in the
-    grants (`service_grants.changes`)."""
+    approvals.four_eyes is on. Where the grants cannot be changed, or the run is interrupted
+    between the two writes, neither the names nor a part of the change stays, so the next run
+    asks again. Returns what the step wrote to the grants (`service_grants.decide`, `forget`:
+    `made`)."""
     module = names.offer.module
     accounts, audiences = _dropped_names(names)
     asks = confirmation is not None and names.required and bool(names.requests)
@@ -1254,36 +1255,37 @@ def _record_names_and_grants(
         return []
     errors = (pairing_approval.PairingError, realm_sync.RealmSyncError, OSError)
     names_before = addon_names.recorded(names.records, module)
-    try:
-        grants_before = service_grants.rows(config_dir)
-    except errors as exc:
-        raise addon_names.NamesError(f"service grants cannot be read: {exc}") from None
     writer.record(names.offer, confirmation, operation)
+    # What each writing call wrote, as it wrote it under the lock of the grants: the way back
+    # takes back these rows and nothing else, and only where a row is still as it was left.
+    made: list[dict] = []
     try:
         if asks:
             for line in service_grants.record_requests(
                 config_dir, repo_root, list(names.requests),
-                person=pairing_approval.acting_person(),
+                person=pairing_approval.acting_person(), made=made,
             ):
                 print(line)
         if accounts or audiences:
             for text in service_grants.forget(
-                config_dir, accounts, audiences, serving=module, keep_revoked=True
+                config_dir, accounts, audiences, serving=module, keep_revoked=True, made=made
             ):
                 print(f"service grant removed: {text}")
-        return service_grants.changes(grants_before, service_grants.rows(config_dir))
-    except errors as exc:
+        return made
+    except BaseException as exc:
+        # An error or an interrupt between the two writes: the names go back and so does what
+        # was written of the grants, so the next run asks again instead of finding the names
+        # confirmed with no grant.
         try:
             if names_before is not None:
                 writer.restore(module, names_before, operation)
-            service_grants.undo(
-                config_dir,
-                service_grants.changes(grants_before, service_grants.rows(config_dir)),
-            )
+            service_grants.undo(config_dir, made)
         except (addon_names.NamesError, *errors) as again:
             print(f"WARNING: addon '{module}': not all of it could be taken back: {again}",
                   file=sys.stderr)
-        raise addon_names.NamesError(f"service grants cannot be recorded: {exc}") from None
+        if isinstance(exc, errors):
+            raise addon_names.NamesError(f"service grants cannot be recorded: {exc}") from None
+        raise
 
 
 def _undo_grants(config_dir: Path, name: str, made: list[dict] | None) -> None:

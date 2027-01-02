@@ -292,13 +292,15 @@ def decide(
     person: str,
     module: str | None = None,
     seen: object = _UNSEEN,
+    made: list[dict] | None = None,
 ) -> str:
     """Record or approve one grant; returns "confirmed" or "waiting" (a write grant that now
     needs a second person; with approvals.four_eyes off the person who asked confirms it).
     `effects` is needed for a grant the file does not hold yet; for a recorded one it may name
     a strict subset, which narrows it. The caller has shown the operator what it decides;
     `seen` is the row (None: no row) it was shown from, and any other one under the lock
-    refuses the decision."""
+    refuses the decision. `made` gets what this call wrote, `{"before": row or None,
+    "after": row}`, taken under the lock: what a way back takes back, and nothing else."""
     person = pa._named(person)
     gid = _gid(account, audience)
     if module is None and (owner := register.installed.get((account, "service-account"))):
@@ -382,6 +384,9 @@ def decide(
         with pa._audit(config_dir, person, place) as audit:
             _store(config_dir, register, grants, place)
             audit.write(pa._change(gid, operation, KIND), "allowed", host=True, detail=detail)
+        if made is not None:
+            made.append({"before": None if index is None else _row(current[index]),
+                         "after": _row(updated)})
     return outcome
 
 
@@ -409,14 +414,15 @@ def revoke(config_dir: Path, register: rs.Register, account: str, audience: str,
 
 def forget(config_dir: Path, accounts: set[str], audiences: set[str],
            modules: set[str] = frozenset(), *, serving: str | None = None,
-           keep_revoked: bool = False) -> list[str]:
+           keep_revoked: bool = False, made: list[dict] | None = None) -> list[str]:
     """Remove the grants of an add-on that is being uninstalled, or of what a version no
     longer brings, so none of them applies to another add-on later. Its own grants are those
     of `accounts` and of the accounts of `modules`. Grants to what it serves are those to
     `audiences` (with `serving`, only the ones bound to that module or to none) and those
     bound to `modules`. A revoked row goes only with the add-on whose account it is, so the
     operator's "no" holds when the serving add-on comes back; with `keep_revoked` (an upgrade
-    or rollback) none goes. Returns what was removed."""
+    or rollback) none goes. Returns what was removed; `made` gets each row removed as
+    `{"before": row, "after": None}`, taken under the lock."""
     if not rs.service_grants_path(config_dir).exists():
         return []
     register = rs.reading_register(config_dir)
@@ -437,6 +443,8 @@ def forget(config_dir: Path, accounts: set[str], audiences: set[str],
             for grant in gone:
                 audit.write(pa._change(_gid(grant.account, grant.audience), "revoke", KIND),
                             "allowed", host=True)
+        if made is not None:
+            made.extend({"before": _row(g), "after": None} for g in gone)
     return [describe(g) for g in gone]
 
 
@@ -593,12 +601,14 @@ def precheck_requests(
 
 
 def record_requests(
-    config_dir: Path, repo_root: Path, asked: list[Request], *, person: str
+    config_dir: Path, repo_root: Path, asked: list[Request], *, person: str,
+    made: list[dict] | None = None,
 ) -> list[str]:
     """Record what an add-on asked for after the operator confirmed its names (ADR 0049):
     each request as `approve` records it. Everything is checked first and written after.
     A grant the operator revoked is not recorded again; it needs `approve`. Returns one line
-    for each request that waits for a second person or was left as it is."""
+    for each request that waits for a second person or was left as it is. `made` gets what
+    each decision wrote (`decide`), as it goes."""
     if not asked:
         return []
     precheck_requests(config_dir, asked)
@@ -612,7 +622,7 @@ def record_requests(
     for request in todo:
         outcome = decide(config_dir, register, offered, request.account, request.audience,
                          request.effects, person=person, module=request.addon,
-                         seen=recorded.get((request.account, request.audience)))
+                         seen=recorded.get((request.account, request.audience)), made=made)
         if outcome == "waiting":
             lines.append(
                 f"service grant {request.account} -> {request.audience} "

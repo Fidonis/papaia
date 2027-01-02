@@ -73,7 +73,11 @@ anew.
 An add-on's upgrade or rollback removes the rows of accounts the new version no longer
 declares and the rows to audiences it no longer declares, except revoked ones (see
 Confirmation), and names them. The automatic way back of a failed upgrade puts back what that
-upgrade removed or recorded, each row only where nobody changed it since. The uninstall
+upgrade removed or recorded, each row only where nobody changed it since. What a step wrote is
+taken from the writing calls themselves, under the lock of the grants, not from a comparison
+of the file read outside it, so a revoke another operator made while the step ran is not
+taken for the step's own change, and a revoke of a row the step wrote is not deleted. A step
+that is interrupted between the names and the grants puts back both, as one that fails does. The uninstall
 removes the rows of every account the add-on may declare, those of the platform register too,
 and those to what it served.
 
