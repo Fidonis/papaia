@@ -12,6 +12,7 @@ SETUP_LOCALAI_ARGS=()
 SETUP_KNOWLEDGE_MAP_ARGS=()
 # The memory switch of the setup run in progress, same lifetime.
 SETUP_MEMORY_ARGS=()
+SETUP_SANDBOX_ARGS=()
 # The switch of the layout extractor of the RAG system, same lifetime.
 SETUP_RAG_DOCLING_ARGS=()
 # The Mein Bereich switch of the setup run in progress, same lifetime.
@@ -102,6 +103,7 @@ cmd_setup() {
     SETUP_LOCALAI_ARGS=()
     SETUP_KNOWLEDGE_MAP_ARGS=()
     SETUP_MEMORY_ARGS=()
+    SETUP_SANDBOX_ARGS=()
     SETUP_RAG_DOCLING_ARGS=()
     SETUP_ME_ARGS=()
     SETUP_CONNECT_ARGS=()
@@ -207,6 +209,8 @@ cmd_setup() {
             --no-knowledge-map) knowledge_map="false" ;;
             --memory) memory="true" ;;
             --no-memory) memory="false" ;;
+            --sandbox) SETUP_SANDBOX_ARGS=(--enable-sandbox=true) ;;
+            --no-sandbox) SETUP_SANDBOX_ARGS=(--enable-sandbox=false) ;;
             --me) me="true" ;;
             --no-me) me="false" ;;
             --me-account-url=*) me_account_url="${1#*=}" ;;
@@ -1585,6 +1589,9 @@ _run_setup_py() {
     fi
     if [ "${#SETUP_MEMORY_ARGS[@]}" -gt 0 ]; then
         extra+=(${SETUP_MEMORY_ARGS[@]+"${SETUP_MEMORY_ARGS[@]}"})
+    fi
+    if [ "${#SETUP_SANDBOX_ARGS[@]}" -gt 0 ]; then
+        extra+=(${SETUP_SANDBOX_ARGS[@]+"${SETUP_SANDBOX_ARGS[@]}"})
     fi
     if [ "${#SETUP_RAG_DOCLING_ARGS[@]}" -gt 0 ]; then
         extra+=(${SETUP_RAG_DOCLING_ARGS[@]+"${SETUP_RAG_DOCLING_ARGS[@]}"})

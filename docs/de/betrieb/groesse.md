@@ -78,12 +78,13 @@ Image und Volume einmal gezählt.
 | `people` | 1 | 1 | 0 | 0 | Personensuche für Module |
 | `rag` | 7 | 5 | 4 | 0 | Wissenssuche mit Qdrant |
 | `rag-docling` | 1 | 1 | 0 | 0 | Layout-Erkennung mit docling-serve neben Tika (nur mit `rag`) |
+| `sandbox` | 2 | 2 | 2 | 0 | Code-Ausführung für Personen des Arbeitsplatzes (mit `SANDBOX_EXECUTORS` mehrere Ausführungscontainer) |
 | `smtp` | 1 | 1 | 1 | 0 | Mail-Relais |
 | `voice` | 3 | 3 | 2 | 0 | Sprache (Erkennung und Ausgabe) |
 | `web-search` | 6 | 6 | 2 | 0 | Websuche: SearXNG und Firecrawl |
 | `web-search-mcp` | 1 | 1 | 1 | 0 | Websuche für Personen des Arbeitsplatzes (mit `web-search` und `work`) |
 | `work` | 5 | 5 | 1 | 0 | Arbeitsplatz mit Datenbank und Textextraktion (`papaia-extract`, Apache Tika) |
-| `gesamt` | 69 | 51 | 33 | 3 | alle Kern-Profile |
+| `gesamt` | 71 | 53 | 35 | 3 | alle Kern-Profile |
 
 ## Anteil je Modul
 

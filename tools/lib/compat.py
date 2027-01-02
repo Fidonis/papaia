@@ -406,6 +406,10 @@ NEVER_ATTACHABLE = frozenset(
         "papaia-extract",
         # The web search server of the workplace: the workplace alone calls it.
         "mcp-websearch",
+        # The sandbox: the workplace alone calls its gateway, and the executors have no
+        # network at all (docs/sandbox.md).
+        "mcp-sandbox",
+        "papaia-sandbox-executor",
         # agentgateway and what serves it (docs/model-gateway.md): no add-on attaches to
         # them.
         "agentgateway",

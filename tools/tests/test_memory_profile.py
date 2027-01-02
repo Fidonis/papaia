@@ -666,7 +666,7 @@ def test_the_classes_of_the_workplace_come_from_the_catalog(monkeypatch, tmp_pat
 def test_the_web_search_of_the_workplace_is_told_public_things_only(tmp_path):
     """The catalog calls it `internal`, and the search text leaves the installation."""
     config_dir = install_with_catalog(
-        tmp_path, "work,rag,librechat-websearch,web-search-mcp,memory", [])
+        tmp_path, "work,rag,librechat-websearch,web-search-mcp,sandbox,memory", [])
     listed = {e["audience"] for e in catalog.build(config_dir, REPO)["services"]
               if e["kind"] == "mcp"}
     assert memory_profile.OUTSIDE_AUDIENCES < listed  # both run here, and the knowledge base

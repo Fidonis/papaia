@@ -126,6 +126,8 @@ SOURCES = (
     # The web search server of the workplace. Not in AUDIENCE_SOURCES: a module of a core
     # profile owns its audience (realm_sync.CORE_OWNERS), and no add-on may serve it.
     "mcp-websearch",
+    # The sandbox for code a model wrote, a module of a core profile like the one above.
+    "mcp-sandbox",
     "papaia-ctl",
 )
 
@@ -682,6 +684,7 @@ PROFILE_SOURCES: dict[str, tuple[str, ...]] = {
     # (lib/cli_addon.py, addon_source_owners), so the core issues its certificate.
     "rag": ("mcp-qdrant",),
     "web-search-mcp": ("mcp-websearch",),
+    "sandbox": ("mcp-sandbox",),
 }
 # The numeric user the services of each of these sources run as (the image's `USER`, or the
 # compose file's `user:`), with every capability dropped: the only account besides root
@@ -700,6 +703,8 @@ SOURCE_READERS: dict[str, int] = {
     "mcp-qdrant": 999,
     # mcp-websearch (its image's USER 65532:65532).
     "mcp-websearch": 65532,
+    # mcp-sandbox (its image's USER 65532:65532).
+    "mcp-sandbox": 65532,
 }
 # Sources whose services run as the host account `setup` stamps into the root .env
 # (compose `user: "${UID:-1000}:${GID:-1000}"`): the key of the root .env

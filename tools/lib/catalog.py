@@ -92,6 +92,7 @@ CORE_PROFILES: dict[str, str] = {
     "rag": "src/ai/rag",
     "librechat-websearch": "src/ai/mcp-firecrawl",
     "web-search-mcp": "src/ai/websearch",
+    "sandbox": "src/ai/sandbox",
     "connect": "src/infra/connect",
     "work": "src/infra/work",
     "memory": "src/infra/memory",

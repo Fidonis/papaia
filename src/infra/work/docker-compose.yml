@@ -128,6 +128,9 @@ services:
       # is on in a new conversation is `work.web_search_default`, which `start` sets with a
       # generated override; without one, it is off.
       WORK_WEB_SEARCH_SERVER: websearch.web
+      # The catalog entry that runs code, listed while the profile sandbox is on
+      # (src/ai/sandbox/exposes.yaml, docs/sandbox.md).
+      WORK_SANDBOX_SERVER: sandbox.code
       WORK_WEB_SEARCH_DEFAULT: "off"
       WORK_PARTNER_NAME: ${WORK_PARTNER_NAME:-papaia}
       # The image refuses an empty name; empty here means the name it ships.
