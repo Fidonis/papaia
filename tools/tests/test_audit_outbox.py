@@ -156,6 +156,25 @@ def test_doctor_warns_on_the_quarantine_and_passes_otherwise(tmp_path, monkeypat
     assert result.details == {"litellm": {"rows": 1, "quarantined": 1}}
 
 
+@pytest.mark.parametrize("rows, status_", [(1, doctor.PASS), (0, doctor.SKIP)])
+def test_doctor_says_that_it_does_not_see_the_rows_an_add_on_keeps(tmp_path, rows, status_):
+    """The outbox of an add-on is in its own database (#1137)."""
+    if rows:
+        _outbox(tmp_path, [_row(1, time.time())])
+    ctx = _ctx(tmp_path)
+    (tmp_path / "deployment.yaml").write_text(
+        "addons:\n- {name: tasks, path: /nowhere, active: true}\n"
+        "- {name: notes, path: /nowhere, active: true}\n"
+        "- {name: gone, path: /nowhere, active: false}\n", encoding="utf-8")
+
+    result = doctor.check_audit_outbox(ctx)
+
+    assert result.status == status_
+    assert "of the core" in result.summary
+    assert "cannot see" in result.summary and "notes, tasks" in result.summary
+    assert "gone" not in result.summary
+
+
 def test_doctor_fails_on_a_full_quarantine(tmp_path, monkeypatch):
     # No entry fits any more: the next refused row would hold the source for good.
     monkeypatch.setattr(audit_outbox, "_MAX_BYTES", audit_outbox.ENTRY_RESERVE + 100)

@@ -322,7 +322,7 @@ def _embedding_step(config_dir: Path, root: dict[str, str], model: str) -> list[
         ]
     lines = [
         "Give agentgateway an embedding model: declare one (type: embedding) in",
-        f"{config_dir / 'overlay' / model_file.MODELS_FILE}",
+        f"{config_dir / model_file.MODELS_FILE}",
         "or activate its line in the LocalAI models.txt, name it in",
         f"{model_gateway.DEFAULT_EMBED_VAR} in {config_dir / '.env'} and run",
         "'papaia-ctl start'. Nothing can be embedded or searched before that.",

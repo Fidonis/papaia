@@ -518,6 +518,15 @@ def generate_overrides(config_dir: Path, repo_root: Path | None = None) -> list[
         raise RenderError(str(exc)) from None
     if search is not None:
         written.append(search)
+    # The sandbox's way out and revocation list (lib/sandbox_profile.py).
+    from . import sandbox_profile  # it imports egress, as this module does
+
+    try:
+        sandbox = sandbox_profile.generate_override(config_dir)
+    except sandbox_profile.SandboxProfileError as exc:
+        raise ValueError(f"sandbox: {exc}") from None
+    if sandbox is not None:
+        written.append(sandbox)
     # The services that read the identity provider's configuration at its public address
     # reach the bundled proxy's edge and trust its CA (lib/edge_reach.py).
     from . import edge_reach  # edge_pki reaches this module through the render path
@@ -1276,6 +1285,7 @@ _LOCAL_CA_VARIABLES: dict[str, tuple[str, ...]] = {
     "qdrant-mcp": ("OIDC_JWKS_URL",),
     "qdrant-ingest": ("QI_OIDC_JWKS_URL",),
     "mcp-websearch": ("OIDC_JWKS_URL",),
+    "mcp-sandbox": ("OIDC_JWKS_URL",),
 }
 
 
@@ -1655,12 +1665,18 @@ def generate_module_tls_override(config_dir: Path) -> Path | None:
     directory of the platform PKI under the `kritis` security profile (lib/module_tls.py):
     the proxy checks the module services against the platform CA, me-web,
     papaia-work-bff and work-web listen with their server certificates. Only for the
-    services whose profile runs on this host; removed under `standard`. ValueError for a
-    security profile that is not one."""
+    services whose profile runs on this host. Under `standard` the proxy alone keeps its
+    directory while a stored host of it names a file there (module_tls.edge_hosts_left);
+    otherwise the override is removed. ValueError for a security profile that is not one."""
     out_path = config_dir / "overrides" / module_tls.OVERRIDE
     root = common.parse_env_file(config_dir / ".env")
     profiles = {p.strip() for p in root.get("COMPOSE_PROFILES", "").split(",") if p.strip()}
-    override = module_tls.override(profiles) if module_tls.required(root) else None
+    if module_tls.required(root):
+        override = module_tls.override(profiles)
+    elif "nginx" in profiles and module_tls.edge_hosts_left(config_dir):
+        override = module_tls.edge_override()
+    else:
+        override = None
     if override is None:
         out_path.unlink(missing_ok=True)
         return None

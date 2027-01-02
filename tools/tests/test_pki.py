@@ -8,6 +8,7 @@ certificate needs no waiting.
 from __future__ import annotations
 
 import json
+import os
 import shutil
 import stat
 import subprocess
@@ -509,6 +510,19 @@ def test_the_trust_bundle_is_the_one_place_with_platform_and_company_roots(insta
     # A run of the issuer keeps the company roots in the bundle.
     _issue(install, rotate_ca=True)
     assert root.read_text() in trust.read_text()
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX file modes")
+def test_the_folder_of_the_trust_bundle_is_open_under_umask_077(install):
+    # Services that run as accounts of their own read the bundle in it.
+    previous = os.umask(0o077)
+    try:
+        _issue(install)
+    finally:
+        os.umask(previous)
+    trust = pki.trust_bundle_path(install["config"])
+    assert trust.parent.stat().st_mode & 0o777 == 0o755
+    assert trust.stat().st_mode & 0o777 == 0o644
 
 
 def test_keycloak_reads_the_trust_bundle_as_its_truststore(tmp_path):

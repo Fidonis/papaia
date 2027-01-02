@@ -52,6 +52,7 @@ Container nach außen, „Host“ vom Docker-Host selbst. Weg: „Ausgang“ üb
 | K-35 | intern | Rand | `papaia-net` | `agentgateway` | 15002/tcp | die nur lesende Verwaltungsoberfläche von agentgateway, hinter der Anmeldung des Realms, und, solange agentgateway die Module bedient, Modellaufrufe unter `/v1` mit einem Schlüssel | Profil `agentgateway` | wahlweise | – |
 | K-36 | intern | `agentgateway` | `papaia-net` | `keycloak` | 8443/tcp | Token-Austausch bei der Anmeldung an der Verwaltungsoberfläche (TLS) | Profil `agentgateway` | wahlweise | – |
 | K-37 | ausgehend | `connect` (Verbindungsregister) | `papaia-egress-net` | Token-Endpunkt von Microsoft (`login.microsoftonline.com`) | 443/tcp | das Register löst die Tokens von Personen am Token-Endpunkt des Mandanten selbst ein | Profil `connect` und `CONNECT_M365_PERSONS=direct` | wahlweise | Ausgang |
+| K-38 | ausgehend | `mcp-sandbox` | `papaia-sandbox-egress` | die für Code freigegebenen Hosts | 443/tcp | Code eines Modells erreicht genau die gelisteten Hosts (`run_code_online`); was er bekommen hat, kann das Netz verlassen; weitere Ports stehen in `SANDBOX_NETWORK_ALLOW` | Profil `sandbox` mit gesetztem `SANDBOX_NETWORK_ALLOW` | wahlweise | Ausgang |
 
 Die Zeilen mit den Zielen dieser Installation (Adressen, Ports des Proxys, Mailserver,
 SIEM, Verzeichnis des vorgelagerten Anmeldedienstes) gibt `papaia-ctl topology firewall`
@@ -183,6 +184,7 @@ Container mit eigenem Weg, sondern über den Host oder über `papaia-net`.
 | Modellserver außerhalb der Installation | K-20 | Profil `small-no-model` oder `large`, oder eine eigene Modellroute | nein, nur durch Wechsel auf `small` mit lokalem Modell |
 | Modellquellen (`huggingface.co`) | keine; Einrichtungscontainer `localai-model-init` und `speaches-model-init` | erster Start mit lokalem Modell oder Sprache | ja, Volumes `localai-models` bzw. `speaches-hf-cache` vorbefüllen |
 | Websuche (Ziele von SearXNG und Firecrawl) | keine; Profil `web-search` | nur mit Websuche; den Suchtext erhalten die externen Suchmaschinen | ja, Profil aus |
+| Hosts für die Code-Sandbox | K-38 | nur mit `SANDBOX_NETWORK_ALLOW`; Code kann an sie senden, was er bekommen hat | ja, Variable leer lassen (Vorgabe) |
 | Let's Encrypt (ACME) | keine; der Rand | nur, wenn im Rand ein Let's-Encrypt-Zertifikat angelegt ist | ja, Zertifikat `internal` oder eigenes Bündel (Frage 3 von `setup`) |
 
 **Eigener Inferenz-Host.** Ein Modellserver im Firmennetz, etwa ein GPU-Rechner, ist als

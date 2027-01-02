@@ -154,6 +154,20 @@ jobs:
             exit 1
           fi
           echo "::warning::the built digests differ from the compose pins; rebuild and pin before the release"
+      # The sandbox runs code a model wrote: its isolation is tried against the image just
+      # built, in containers hardened as src/ai/sandbox/docker-compose.yml declares them.
+      - name: Try the isolation of the sandbox executor
+        working-directory: tools
+        run: |
+          image=$(jq -r '.registry + (.images[]
+            | select(.name == "ghcr.io/fidonis/papaia-sandbox-executor")
+            | .name + "@" + .digest)' "${RUNNER_TEMP}/builds.json")
+          if [[ "${image}" != *@sha256:* ]]; then
+            echo "no built image of the sandbox executor" >&2
+            exit 1
+          fi
+          PAPAIA_SANDBOX_IMAGE="${image}" uv run --locked --extra dev python -m pytest \
+            tests/test_sandbox_isolation.py -q -rs -p no:cacheprovider
       - name: Scan every platform of every built digest
         working-directory: tools
         run: >-

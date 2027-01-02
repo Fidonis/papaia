@@ -485,3 +485,17 @@ rows:
     pending: >-
       the registry does not use papaia-egress yet: its network keeps the route out and its
       image ignores proxy settings (ADR 0055)
+
+  - id: K-38
+    direction: outbound
+    from: mcp-sandbox
+    from_network: papaia-sandbox-egress
+    to: the hosts the operator released for code
+    ports: [443]
+    protocol: tcp
+    purpose: >-
+      code a model wrote reaches exactly the listed hosts (run_code_online); what it was
+      given can leave the network. Further ports come from SANDBOX_NETWORK_ALLOW.
+    when: profile sandbox with SANDBOX_NETWORK_ALLOW set (docs/sandbox.md)
+    required: false
+    via: egress

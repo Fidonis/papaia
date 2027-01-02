@@ -268,15 +268,21 @@ höchstens 60 Minuten.
   der Zeit ohne Journal: Liegen sie nach dem Stand des Punktes, diese Person mit
   `person erase` erneut löschen.
 - **Löschprüfung.** Danach (auch nach `rollback` und `recover-snapshot`, mit dem Profil
-  `lifecycle`) läuft `papaia-ctl person verify-erasures`, sobald die Startsperre ihren
-  Vergleich beendet hat: Ist ein gelöschtes Konto wieder da, eine seit dem Punkt deaktivierte
+  `lifecycle`) läuft `papaia-ctl person verify-erasures`, sobald die Startsperre das Löschjournal
+  im Anmeldedienst nachgespielt hat (höchstens 300 Sekunden Wartezeit): Ist ein gelöschtes Konto wieder da, eine seit dem Punkt deaktivierte
   Person wieder aktiv, eine entzogene Gruppe wieder zugeordnet oder melden Add-ons mit der
   Prüfaktion `erasure-verify` Daten gelöschter Personen, nennt die Ausgabe Anzahlen und
   Journal-Nummern (keine Namen) und die Startsperre bleibt zu (`doctor startgate`:
-  `CORE-STARTGATE-ERASURE-HOLD`). Sie öffnet, wenn nach erneutem Löschen
-  `papaia-ctl person verify-erasures` sauber durchläuft oder eine Administratorin mit
-  `papaia-ctl person verify-erasures --ack --reason=<Text>` bestätigt (ein Audit-Eintrag).
-  `restore` selbst endet trotzdem erfolgreich.
+  `CORE-STARTGATE-ERASURE-HOLD`). Die Prüfung sieht zwei Minuten lang noch bis zu viermal nach
+  und öffnet selbst, wenn die Konten inzwischen gelöscht sind. Sonst endet `restore` mit einer
+  Warnung und Exit-Code 3, obwohl die Daten zurückgespielt sind. Dann zuerst
+  `papaia-ctl person verify-erasures` ausführen: Läuft es sauber durch, öffnet die Plattform.
+  Was dann noch da ist, erneut löschen und noch einmal prüfen, oder eine Administratorin bestätigt
+  mit `papaia-ctl person verify-erasures --ack --reason=<Text>` (ein Audit-Eintrag).
+  Meldet die Ausgabe „could not be held closed“, ließ sich die Sperre nicht setzen, weil
+  `papaia-lifecycle` nicht läuft, nicht antwortet oder zu alt ist: Dann kommen Personen
+  möglicherweise hinein. `papaia-ctl start` ausführen, danach die Prüfung erneut; sie setzt die
+  Sperre. Gelingt das nicht, die Plattform mit `papaia-ctl stop` geschlossen halten.
 - **Widerrufene Modulschlüssel bleiben widerrufen.** Jeder `start` löscht am Modell-Gateway
   alle Schlüssel, die das Journal `model-gateway` als widerrufen führt, und stellt den
   betroffenen Modulen neue aus. Ohne das Profil `lifecycle` gibt es dieses Journal nicht:
@@ -334,7 +340,7 @@ Chat-Datenbank läuft; bis dahin bleibt ein Rückstand im Chat geschlossen. `pap
 | `CORE-STARTGATE-UNREPLAYED-UNREADABLE` | Ob Aufträge ohne Nachspielen übernommen wurden, lässt sich nicht lesen. | Die Datei `startgate-unreplayed.json` im Volume von `papaia-lifecycle` prüfen. |
 | `CORE-STARTGATE-CREDENTIAL-REPLAY` | Konten, deren Zugangsdaten nach dem Schnappschuss geändert wurden, sind deaktiviert. | Zugangsdaten neu setzen und die Konten aktivieren. |
 | `CORE-STARTGATE-ROLE-REPLAY` | Konten, denen nach dem Schnappschuss eine Rolle entzogen wurde, sind deaktiviert. | Rollen prüfen und die Konten aktivieren. |
-| `CORE-STARTGATE-ERASURE-HOLD` | Nach der Wiederherstellung sind Daten gelöschter Personen wieder vorhanden; die Plattform bleibt geschlossen. | Erneut löschen und mit `papaia-ctl person verify-erasures` prüfen, oder mit `papaia-ctl person verify-erasures --ack --reason=<Text>` bestätigen. |
+| `CORE-STARTGATE-ERASURE-HOLD` | Nach der Wiederherstellung sind Daten gelöschter Personen wieder vorhanden; die Plattform bleibt geschlossen. | Zuerst `papaia-ctl person verify-erasures` erneut ausführen. Was dann noch da ist, erneut löschen und wieder prüfen, oder mit `papaia-ctl person verify-erasures --ack --reason=<Text>` bestätigen. |
 
 Ist das Sicherungsziel dauerhaft verloren (`CORE-STARTGATE-UNVERIFIED`), öffnen zwei
 Personen mit `papaia-admin` den Zugang ohne Prüfung. Diese Übersteuerung öffnet kein

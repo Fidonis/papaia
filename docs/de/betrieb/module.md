@@ -356,6 +356,10 @@ papaia-ctl start
   und meldet das; ihre Teile sind dann einzeln zu nennen.
 - Die Rollen wirken je Zielgruppe: Halten mehrere Clients dieselbe Zielgruppe, gilt nur, was
   alle ihre Kopplungen nennen. Der Abgleich meldet zurückgehaltene Rollen.
+- Hält ein deklariertes Dienstkonto dieselbe Zielgruppe und keine der genannten Rollen, fehlt sie
+  danach in seinen Tokens, und der Server lehnt es mit 401 ab. `pairing approve` und
+  `realm sync` warnen und nennen das Konto. Ausweg: die Kopplung mit `pairing revoke`
+  entziehen und `papaia-ctl realm sync` ausführen.
 - Solange das Dienstkonto `svc-flow-knowledge` die Zielgruppe `mcp-qdrant` hält, ordnet der
   Abgleich ihrem Scope keine Rolle aus einer Kopplung zu, auch für keinen anderen Client. Das
   Beispiel oben wirkt dann nicht; Personen brauchen eine Freigabe, die sie selbst nennt
@@ -625,7 +629,9 @@ anderes installiertes Modul deklariert sie), und ein Client ohne Kennzeichen des
 Namen trägt (`<modul>`, `mcp-<modul>`, auch mit Anhang): Zuerst die Nennung entfernen oder
 Rolle bzw. Client in Keycloak löschen. Er löscht danach
 `addons/<modul>/` mit allen erzeugten Geheimnissen, die Freigabelisten seiner Audiences und
-die Schlüssel seiner Dienstkonten. Behaltene Volumes lassen sich mit neu erzeugten
+die Schlüssel seiner Dienstkonten. Ordner darin, die ein Container als root geschrieben hat
+(etwa `keys`), löscht er über einen kurzlebigen Container. Geht das nicht, endet er mit Status 3,
+ändert nichts und nennt den nötigen Befehl `sudo chown`. Behaltene Volumes lassen sich mit neu erzeugten
 Geheimnissen nicht mehr öffnen. Er fragt nach; ohne Terminal braucht er `-y`.
 
 Bei einem Modul mit eigenem Dienstkonto lässt `addon forget` auch papaia-connect entfernen,
@@ -1036,6 +1042,32 @@ Fehlercodes: [docs/extraction.md](../../extraction.md), Entscheidung:
   fehlt, nicht gesund ist oder in einem Netz mit Weg nach außen hängt.
 - **`papaia-ctl stop --profiles=rag`** stoppt auch den gemeinsamen Tika-Server bis zum
   nächsten `papaia-ctl start`; der Arbeitsplatz nimmt so lange nur Textdateien an.
+
+## Code-Sandbox
+
+Personen des Arbeitsplatzes lassen das Modell mit ausgeführtem Code rechnen und Daten
+auswerten: der Code läuft in einem Container des Kerns, die Person sieht die Ausgabe und lädt
+erzeugte Dateien herunter. Einzelheiten, Grenzen und Werkzeuge:
+[docs/sandbox.md](../../sandbox.md), Entscheidung:
+[ADR 0061](../../adr/0061-run-model-written-code-in-a-sandbox-without-privileges.md).
+
+- **Aus, bis der Betreiber sie einschaltet:** `papaia-ctl setup --sandbox`, danach
+  `papaia-ctl start`. Freigabe wie bei jedem Werkzeugserver:
+  `papaia-ctl pairing approve --client=papaia-work --audience=mcp-sandbox --effects=rx`,
+  dann genehmigt ein Arbeitsplatz-Admin den Server `sandbox.code`.
+- **Ohne Privilegien:** kein Docker-Socket, kein privilegierter Container, keine Capability.
+  Die Ausführungscontainer haben kein Netz, keine Geheimnisse und keine Konfiguration; Zeit,
+  Speicher, Prozesse und Dateigrößen sind begrenzt.
+- **Was nicht geschützt ist:** eine Lücke im Linux-Kern, den Sandbox und Host teilen, und
+  Seitenkanäle des Prozessors. Wer mehr braucht, betreibt den Ausführungsdienst mit einer
+  Laufzeit wie gVisor oder Kata (nicht vom Projekt getestet).
+- **Netz nur auf Wunsch:** `SANDBOX_NETWORK_ALLOW` (Wurzel-`.env`) nennt Hosts; dann fragt
+  der Arbeitsplatz vor jedem Aufruf mit Netz nach, und der Verkehr geht nur über
+  `papaia-egress`. Die Freigabe braucht dafür die Wirkungen `rwx`.
+- **Dateien** liegen nur im Arbeitsspeicher, je Person und Gespräch getrennt, und
+  verschwinden nach vier Stunden ohne Nutzung oder bei einem Neustart.
+- **Größe:** je Ausführungscontainer bis zu `SANDBOX_MEMORY_MB` (1024) Arbeitsspeicher, in der
+  Vorgabe zwei Container (`SANDBOX_EXECUTORS`); das Image belegt rund 500 MB.
 
 ## Vorlagen für den Arbeitsplatz
 

@@ -995,6 +995,42 @@ def refresh_catalog(config_dir: Path, repo_root: Path) -> None:
         print("The platform catalog names the approved callers (azp) anew.")
 
 
+def warn_lost_audience(
+    config_dir: Path, repo_root: Path, register: rs.Register, client: str, audience: str
+) -> None:
+    """Name the declared service accounts that lose `audience` through the roles of this
+    pairing (Fidonis/papaia#1131). The approval stands whatever is found here. Not as root in
+    another account's configuration directory, where no add-on file is read: the realm sync
+    gives the same warning."""
+    try:
+        recorded = {(p.client, p.audience): p for p in _load(config_dir, register)}
+    except PairingError as exc:
+        print(f"WARNING: not checked whether a service account loses the audience: {exc}",
+              file=sys.stderr)
+        return
+    pairing = recorded.get((client, audience))
+    if pairing is None or not pairing.roles:
+        return
+    if os.geteuid() == 0 and config_dir.stat().st_uid != 0:
+        print("The next realm sync warns if these roles take the audience from a service account.")
+        return
+    from . import envtree
+
+    try:
+        tree = envtree.load_config_dir_tree(config_dir, repo_root)
+        if tree.get("", {}).get("AUTH_PROVIDER", "internal_keycloak") != "internal_keycloak":
+            return  # the core maps no role there
+        plan, _ = rs.installation_plan(tree, config_dir, repo_root, person_policies=False)
+    except (rs.RealmSyncError, OSError, ValueError, yaml.YAMLError) as exc:
+        print(f"WARNING: not checked whether a service account loses the audience: {exc}",
+              file=sys.stderr)
+        return
+    roles = frozenset(pairing.roles)
+    if accounts := rs.accounts_without_audience(plan, audience, roles):
+        print(f"WARNING: {rs.lost_audience_warning(audience, roles, accounts, client)}",
+              file=sys.stderr)
+
+
 def cmd_approve(args: argparse.Namespace) -> int:
     register = rs.reading_register(Path(args.config_dir))
     try:
@@ -1010,6 +1046,8 @@ def cmd_approve(args: argparse.Namespace) -> int:
     else:
         print(f"confirmed: {args.client} -> {args.audience}; the next realm sync applies it "
               "(until then the servers release what the last one did).")
+    warn_lost_audience(Path(args.config_dir), Path(args.repo_root), register, args.client,
+                       args.audience)
     refresh_catalog(Path(args.config_dir), Path(args.repo_root))
     return 0
 

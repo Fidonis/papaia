@@ -38,6 +38,8 @@
 # papaia-manager 1.14.0, papaia-me 0.5.0, papaia-work 0.6.0, papaia-connect 0.3.0 and
 # papaia-addons 1.8.0. papaia-studio 0.3.0, papaia-flow 0.3.0 and papaia-assist 0.2.0 vendor
 # the same release and join the suite again; papaia-data stays outside it.
+# Kit 0.7.0, which the core vendors for 1.17.0, changes nothing kit UI renders: a suite may
+# combine it with 0.6.0, and every entry names the release its repo vendors.
 #
 # The entry of the core must name the release in tools/kit.lock, and the kit entry the
 # same release and its commit (tools/tests/test_kit_vendor.py). docs/compatibility.md
@@ -48,12 +50,12 @@ repos:
   - name: papaia
     role: core
     kit:
-      version: 0.6.0
+      version: 0.7.0
       renders_ui: false
     kit_build:
-      version: 0.6.0
-      commit: a4323c74623e9545e0b014f4bb838183bb75cb4e
-      wheel_sha256: 183be0ffb13ba4c50b887849581d8ade1d00d1068fd4df0b9d6cce7688bf282b
+      version: 0.7.0
+      commit: 763c0673c6e5f8d3cc332bc50bb4275393a70cc5
+      wheel_sha256: 7c45233e9d1e093cda0fe1b275c96a6934588cc905e6a9861b22b9772084e105
   - name: papaia-manager
     role: manager
     kit:
@@ -141,5 +143,5 @@ repos:
     role: mcp
   - name: papaia-kit
     role: kit
-    version: 0.6.0
-    commit: a4323c74623e9545e0b014f4bb838183bb75cb4e
+    version: 0.7.0
+    commit: 763c0673c6e5f8d3cc332bc50bb4275393a70cc5

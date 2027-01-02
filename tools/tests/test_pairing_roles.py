@@ -9,6 +9,7 @@ the way Keycloak does with `fullScopeAllowed: false`.
 
 from __future__ import annotations
 
+import argparse
 import json
 
 import pytest
@@ -16,8 +17,10 @@ import pytest
 from lib import pairing_approval as pa
 from lib import realm_sync as rs
 from tests.realm_fake import FakeRealm
+from tests.test_catalog import REPO, _install
 from tests.test_pairing_approval import SUBMISSION, _cli, _config, _modules
 from tests.test_pairing_approval import _rows as _outbox_rows
+from tests.test_service_accounts import _account, _flow
 
 REGISTER = rs.load_register()
 TWO_PERSONS = {"requested_by": "host:anna", "confirmed_by": "host:bert"}
@@ -461,3 +464,137 @@ def test_the_list_shows_recorded_pairings_with_their_roles(tmp_path, capsys):
     assert "papaia-studio-gateway -> mcp-paperless (r)  [confirmed]  roles: acl-readers" in (
         capsys.readouterr().out
     )
+
+
+# ─────────────────────────────────────────────────────────────────────────
+# the warning for a service account of the same audience (Fidonis/papaia#1131)
+# ─────────────────────────────────────────────────────────────────────────
+
+ACCOUNT = "svc-flow-events"
+
+
+def _with_accounts(*accounts: dict) -> list[rs.Module]:
+    """Studio, the server and Flow, which declares `accounts`."""
+    paperless = rs.Module(
+        "paperless",
+        [{"id": "paperless.mcp", "kind": "mcp", "audience": "mcp-paperless",
+          "identity": ["person", "service"]}],
+        {},
+    )
+    studio = next(m for m in _modules() if m.name == "papaia-studio")
+    flow = _flow(*accounts)
+    if not accounts:
+        del flow.exposes[0]["service_accounts"]
+    return [flow, studio, paperless]
+
+
+def _warnings(accounts: list[dict], roles: list[str]) -> list[str]:
+    pairings = _pairings((*STUDIO_READ, {"roles": roles} if roles else {}))
+    plan = rs.build_plan(REGISTER, _with_accounts(*accounts), pairings)
+    # A warning only: the pairing's roles stay on the scope.
+    assert plan.scope_roles == ({"aud-mcp-paperless": frozenset(roles)} if roles else {})
+    return rs.lost_audience_warnings(plan)
+
+
+def test_the_sync_warns_once_per_audience_and_names_every_account():
+    (warning,) = _warnings([_account(), _account(id="svc-flow-notify")],
+                           ["acl-readers", "acl-writers"])
+
+    assert "svc-flow-events, svc-flow-notify lose the audience mcp-paperless" in warning
+    assert "acl-readers, acl-writers" in warning and "401" in warning
+    assert "pairing revoke" in warning and "realm sync" in warning
+
+
+@pytest.mark.parametrize(
+    ("accounts", "roles"),
+    [
+        ([], ["acl-readers"]),
+        ([_account()], []),
+        ([_account(audiences=["mcp-qdrant"])], ["acl-readers"]),
+        ([_account(roles=["flow-member"])], ["acl-readers", "flow-member"]),
+    ],
+    ids=["no account", "no roles", "another audience", "the account holds a role"],
+)
+def test_the_sync_does_not_warn_where_no_account_loses_the_audience(accounts, roles):
+    assert _warnings(accounts, roles) == []
+
+
+def _installed(tmp_path, monkeypatch, *accounts: dict):
+    config = _install(tmp_path, "rag", [])
+    monkeypatch.setattr(rs, "load_modules", lambda *a, **k: _with_accounts(*accounts))
+    monkeypatch.setattr(pa, "acting_person", lambda: "host:anna")
+    return config
+
+
+def _approve(config, roles: str | None) -> int:
+    return pa.cmd_approve(argparse.Namespace(
+        config_dir=str(config), repo_root=str(REPO), client="papaia-studio-gateway",
+        audience="mcp-paperless", effects="r", roles=roles,
+    ))
+
+
+def test_approve_warns_and_still_approves(tmp_path, monkeypatch, capsys):
+    config = _installed(tmp_path, monkeypatch, _account())
+
+    assert _approve(config, "acl-readers") == 0
+
+    out, err = capsys.readouterr()
+    assert "confirmed: papaia-studio-gateway -> mcp-paperless" in out
+    (line,) = [x for x in err.splitlines() if "lose the audience" in x]
+    assert line.startswith("WARNING: ") and ACCOUNT in line and "401" in line
+    assert ("'papaia-ctl pairing revoke --client=papaia-studio-gateway "
+            "--audience=mcp-paperless'") in line
+    pairing = _recorded(config)[("papaia-studio-gateway", "mcp-paperless")]
+    assert (pairing.confirmed, pairing.roles) == (True, ("acl-readers",))
+    # The decision and its role are audited, the warning is not.
+    types = [r["object_ref"]["type"] for r in _outbox_rows(config)]
+    assert [t for t in types if t.startswith("pairing")] == ["pairing", "pairing_role"]
+    assert not [r for r in _outbox_rows(config) if ACCOUNT in json.dumps(r)]
+
+
+@pytest.mark.parametrize(
+    ("accounts", "roles"), [([], "acl-readers"), ([_account()], None)],
+    ids=["no account", "no roles"],
+)
+def test_approve_does_not_warn_without_an_account_or_without_roles(
+    tmp_path, monkeypatch, capsys, accounts, roles
+):
+    config = _installed(tmp_path, monkeypatch, *accounts)
+
+    assert _approve(config, roles) == 0
+    err = capsys.readouterr().err
+    assert "lose the audience" not in err and "not checked" not in err
+
+
+def test_an_installation_that_cannot_be_read_does_not_stop_the_approval(
+    tmp_path, monkeypatch, capsys
+):
+    config = _installed(tmp_path, monkeypatch, _account())
+
+    def refuse(*_args, **_kwargs):
+        raise rs.RealmSyncError("broken declaration")
+
+    monkeypatch.setattr(rs, "installation_plan", refuse)
+    assert _approve(config, "acl-readers") == 0
+    assert "not checked whether a service account loses the audience: broken declaration" in (
+        capsys.readouterr().err)
+    assert _recorded(config)[("papaia-studio-gateway", "mcp-paperless")].confirmed
+
+
+@pytest.mark.parametrize("accounts", [[_account()], []], ids=["account", "no account"])
+def test_the_realm_sync_prints_the_warning_and_keeps_its_exit_code(
+    tmp_path, monkeypatch, capsys, accounts
+):
+    config = _installed(tmp_path, monkeypatch, *accounts)
+    assert _approve(config, "acl-readers") == 0
+    before = _outbox_rows(config)
+    capsys.readouterr()
+
+    # Without the secret of the sync account the run ends before it reaches Keycloak.
+    tree = {"": {"COMPOSE_PROFILES": "rag"}, rs.kcs._KEYCLOAK_NODE: {}}
+    assert rs.sync(tree, config, REPO) == 1
+
+    err = capsys.readouterr().err
+    assert err.count("lose the audience mcp-paperless") == len(accounts)
+    assert "is not set" in err
+    assert _outbox_rows(config) == before

@@ -1,5 +1,5 @@
 """The modules (the chat, the model gateways, LocalAI, web search, RAG, the mail relay, voice,
-the knowledge map, Mein Bereich, the connection registry): what each owns.
+the knowledge map, the sandbox, Mein Bereich, the connection registry): what each owns.
 
 Switching a module off removes its containers and keeps everything else (`stop --clean-up`,
 then `setup --no-<module>`). Two things can follow, and they are separate on purpose:
@@ -224,6 +224,11 @@ MODULES: dict[str, ModuleSpec] = {
         # The owner's password opened the database: a new one with the data kept would lock
         # the schema step out.
         settings_need_data=True,
+    ),
+    "sandbox": ModuleSpec(
+        name="sandbox",
+        profile="sandbox",
+        env_dirs=(),
     ),
     "me": ModuleSpec(
         name="me",

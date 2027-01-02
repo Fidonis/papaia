@@ -91,6 +91,9 @@ What it manages:
   Flow serves `flow`, and pairings only for the task sources `papaia-data` and
   `papaia-studio` and for `papaia-prefs` (the language and appearance its frame reads and
   writes); no client with token exchange keeps an `aud-*` default scope;
+- Flow's command line `flow-cli`, public with the device flow and without token exchange:
+  `aud-flow` as an optional sign-in scope while Flow serves `flow`, and no other `aud-*`
+  scope;
 - the assistant's API `assist-api`, a sign-in client that is its own audience:
   `aud-assist-api` as an optional sign-in scope while the assistant serves `assist-api`,
   so the token of its own sign-in names it; never a default scope;
@@ -391,7 +394,13 @@ PERSON_ID_MAPPER = {
 # accepts only a token whose `aud` is `assist-api`, so `aud-assist-api` is an optional
 # scope it asks for at sign-in, like `aud-flow` at Flow's console. It exchanges no token,
 # so this is its only `aud-*` scope and no pair policy applies to it.
-SIGN_IN_AUDIENCES = {"flow-console": ("flow",), "assist-api": ("assist-api",)}
+# The command line of Flow (`flow-cli`, public, device flow) calls the same API as the
+# console and exchanges no token either, so `aud-flow` is its only one (Fidonis/papaia#1134).
+SIGN_IN_AUDIENCES = {
+    "flow-console": ("flow",),
+    "flow-cli": ("flow",),
+    "assist-api": ("assist-api",),
+}
 # A server that runs the kit's check chain takes a person's module roles only from the flat
 # claim `roles` (papaia-kit contract/authz.md, step 6), and its tokens come from clients
 # without the shared person scope: a sign-in client asking for its `aud-*` scope, or a
@@ -811,11 +820,15 @@ class Register:
 # snapshot when it is loaded. An entry goes once the kit lists the name
 # (tests/test_connect_profile.py and tests/test_websearch_profiles.py check that). The kit
 # of this release lists every name the core needs.
-PROFILE_ENTRIES: tuple[dict, ...] = ()
+PROFILE_ENTRIES: tuple[dict, ...] = (
+    # The sandbox: its audience and the bearer-only client of the same name.
+    {"name": "mcp-sandbox", "kind": "audience", "owner": "papaia-sandbox"},
+    {"name": "mcp-sandbox", "kind": "client", "owner": "papaia-sandbox"},
+)
 # The exchange scope of each audience of PROFILE_ENTRIES, exactly as the kit builds it
 # (tests/test_websearch_profiles.py). Written out because the realm sync of a distributed
 # installation runs on Keycloak's node, which has no kit to build it with.
-PROFILE_EXCHANGE_SCOPES: dict[str, str] = {}
+PROFILE_EXCHANGE_SCOPES: dict[str, str] = {"mcp-sandbox": "aud-mcp-sandbox"}
 
 # Core profiles whose declaration the realm sync reads like an add-on's: profile ->
 # (the module it stands for in the naming register, the directory of its exposes.yaml).
@@ -826,6 +839,8 @@ CORE_PROFILE_MODULES: dict[str, tuple[str, str]] = {
     "me": ("papaia-me", "src/infra/me"),
     # Web search for persons of the workplace: the audience mcp-websearch and its client.
     "web-search-mcp": ("papaia-websearch", "src/ai/websearch"),
+    # Code execution for persons of the workplace: the audience mcp-sandbox and its client.
+    "sandbox": ("papaia-sandbox", "src/ai/sandbox"),
     # The workplace: the sign-in client papaia-work, work-user, work-admin and the audience
     # papaia-work-me of its module API for Mein Bereich.
     "work": ("papaia-work", "src/infra/work"),
@@ -3546,6 +3561,48 @@ def _plan_scope_roles(
         if common:
             planned[scope] = common
     return planned
+
+
+def accounts_without_audience(plan: Plan, audience: str, roles: frozenset[str]) -> list[str]:
+    """The declared service accounts whose tokens lose `audience` once its scope maps
+    `roles`: the identity provider leaves a scope that maps roles out of the token of a user
+    who holds none of them (Fidonis/papaia#1131). Not the account of READ_ONLY_ACCOUNTS,
+    whose scope maps no role (`build_plan`), nor one that declares a mapped role itself."""
+    scopes = {s for s, a in plan.exchange_scopes.items() if a == audience}
+    return sorted(
+        spec.client_id
+        for spec in plan.clients.values()
+        if spec.service_account
+        and scopes & spec.optional_scopes
+        and not (
+            READ_ONLY_ACCOUNTS.get(audience) == spec.client_id
+            and spec.record.get(READ_ONLY_ATTRIBUTE) == "true"
+        )
+        and not roles & spec.role_scope
+    )
+
+
+def lost_audience_warning(
+    audience: str, roles: frozenset[str], accounts: list[str], client: str = "<client>"
+) -> str:
+    """What the operator reads about `accounts_without_audience`, and the way out."""
+    return (
+        f"audience {audience}: with the roles {', '.join(sorted(roles))} of a pairing on its "
+        f"scope, the tokens of the service account {', '.join(accounts)} lose the audience "
+        f"{audience} and its server answers them with 401. To give it back, run 'papaia-ctl "
+        f"pairing revoke --client={client} --audience={audience}' and then 'papaia-ctl realm "
+        "sync'"
+    )
+
+
+def lost_audience_warnings(plan: Plan) -> list[str]:
+    """One warning per audience whose pairing roles take it from a declared account."""
+    found = []
+    for scope, roles in sorted(plan.scope_roles.items()):
+        audience = plan.exchange_scopes[scope]
+        if accounts := accounts_without_audience(plan, audience, roles):
+            found.append(lost_audience_warning(audience, roles, accounts))
+    return found
 
 
 def _plan_chat_relay(
@@ -6757,7 +6814,7 @@ def sync(tree: dict, config_dir: Path, repo_root: Path, *, check: bool = False) 
     except (RealmSyncError, rh.HardeningError, delegation_lifetime.LifetimeError) as exc:
         print(f"Realm sync refused: {exc}. Nothing was changed.", file=sys.stderr, flush=True)
         return 2
-    for warning in plan.warnings:
+    for warning in plan.warnings + lost_audience_warnings(plan):
         print(f"WARNING: {warning}", file=sys.stderr, flush=True)
     for note in plan.notes + plan.hardening.notes:
         print(f"  {note}", flush=True)
