@@ -25,7 +25,7 @@ x-papaia-logging: &papaia-logging
 services:
   mcp-sandbox:
     logging: *papaia-logging
-    image: ghcr.io/fidonis/papaia-sandbox:1.16.1@sha256:89c0c0c6133b8f8a0febe7dfda867589692557b58dc40f7514bfdcd085a9d5ee
+    image: ghcr.io/fidonis/papaia-sandbox:1.16.1@sha256:49cd636207365f7b0766392f3ad49e190a3089c98691eddb1a03313f05ba9619
     restart: unless-stopped
     environment:
       # The token check: issuer exact, signing keys at the identity provider's internal
