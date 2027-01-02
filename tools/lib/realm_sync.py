@@ -3223,14 +3223,17 @@ def build_plan(
         if why is None:
             account = accounts[position]
             installed = (account.id, "service-account") in register.installed
-            if installed:
-                # The account of an add-on is released for no more than it declares now,
-                # whatever was confirmed for an earlier version of it.
-                declared = {OPERATION_LETTERS.get(e) for e in account.effects}
-                effects = tuple(e for e in grant.effects if e in declared)
-            if grant.audience in account.audiences:
-                if not effects:
-                    why = "inactive: the add-on's account declares none of these effects"
+            # An account is released for no more than it declares now, whatever was
+            # confirmed: an add-on's for an earlier version of it, a module's account of the
+            # platform register for a grant the operator gave with more than the account's
+            # own declaration names. Where that leaves nothing the grant is inactive: no
+            # scope is assigned, not one that releases nothing.
+            declared = {OPERATION_LETTERS.get(e) for e in account.effects}
+            effects = tuple(e for e in grant.effects if e in declared)
+            if not effects:
+                why = "inactive: the account declares none of these effects"
+            elif grant.audience in account.audiences:
+                pass
             elif installed:
                 # An account of an installed add-on reaches what it asks for and what the
                 # operator confirmed: a request that is gone takes the grant with it.
@@ -3243,8 +3246,8 @@ def build_plan(
                 )
         if why is None and effects != grant.effects:
             notes.append(
-                f"{text}: released with {''.join(effects)} only, the effects the add-on's "
-                "account declares"
+                f"{text}: released with {''.join(effects)} only, the effects the account "
+                "declares"
             )
         if why is not None:
             notes.append(f"{text}: {why}")

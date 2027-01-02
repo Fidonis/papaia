@@ -652,10 +652,34 @@ def _fail(exc: Exception) -> int:
     return 2
 
 
-def _line(grant: rs.ServiceGrant) -> str:
+def _line(grant: rs.ServiceGrant, effective: dict | None = None) -> str:
+    """One grant as recorded and, for a confirmed one, what the plan releases for it now: the
+    effects that count, or none where the grant is inactive (`effective`: audience -> account
+    -> effects of `plan.service_grants`; None where the plan cannot be built)."""
     state = ("revoked" if grant.revoked else "confirmed" if grant.confirmed
              else "waiting for approval")
+    if grant.confirmed and effective is not None:
+        counts = effective.get(grant.audience, {}).get(grant.account)
+        if counts is None:
+            state += "; effective none, inactive (see 'papaia-ctl realm sync --check')"
+        elif set(counts) != set(grant.effects):
+            state += f"; effective {_text(counts)}"
     return f"  {describe(grant)}  [{state}]"
+
+
+def _effective_plan(config_dir: Path, repo_root: str | None) -> dict | None:
+    """`plan.service_grants` of the installation as it stands: what the realm sync assigns.
+    None where that cannot be planned."""
+    if not repo_root:
+        return None
+    from . import envtree
+
+    try:
+        tree = envtree.load_config_dir_tree(config_dir, Path(repo_root))
+        plan, _ = rs.installation_plan(tree, config_dir, Path(repo_root), person_policies=False)
+    except (rs.RealmSyncError, OSError, ValueError):
+        return None
+    return plan.service_grants
 
 
 def cmd_list(args: argparse.Namespace) -> int:
@@ -667,10 +691,13 @@ def cmd_list(args: argparse.Namespace) -> int:
         counted = counted + [g for g in recorded if g.revoked]
     except (pa.PairingError, rs.RealmSyncError) as exc:
         return _fail(exc)
+    effective = _effective_plan(config_dir, getattr(args, "repo_root", None))
     if args.json:
         print(json.dumps({"grants": [
             {"account": g.account, "audience": g.audience, "effects": _text(g.effects),
              "kind": "write" if g.writes else "read",
+             "effective_effects": None if effective is None or not g.confirmed else _text(
+                 effective.get(g.audience, {}).get(g.account, ())),
              "state": "revoked" if g.revoked else "confirmed" if g.confirmed else "pending",
              "requested_by": g.requested_by, "confirmed_by": g.confirmed_by}
             for g in counted
@@ -681,7 +708,7 @@ def cmd_list(args: argparse.Namespace) -> int:
         return 0
     print("Service grants:")
     for grant in counted:
-        print(_line(grant))
+        print(_line(grant, effective))
     return 0
 
 

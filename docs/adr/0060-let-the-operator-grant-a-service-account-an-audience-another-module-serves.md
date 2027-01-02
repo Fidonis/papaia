@@ -149,9 +149,15 @@ One source decides: a grant the realm sync plans as active (`plan.service_grants
 every check above) produces all four results below, and a grant that is not active (waiting,
 revoked, inactive) produces none of them.
 
-- An account of an installed add-on is released for no more than the effects its manifest
-  declares now, whatever the recorded grant holds; a version that declares fewer is narrowed
-  by the plan, not by changing the row, so the way back stays open.
+- An account is released for no more than the effects it declares now, whatever the recorded
+  grant holds: an add-on's account by its manifest, a module's account of the platform
+  register by the declaration of that account (a grant of `rw` to an account that declares
+  `read` releases `r`). A version that declares fewer is narrowed by the plan, not by changing
+  the row, so the way back stays open. Where that leaves no effect at all, the grant is
+  inactive: no scope is assigned and the sync names it, rather than assigning a scope that
+  releases nothing. `service-grant list` shows what the plan releases next to what is
+  recorded ("confirmed; effective r", or "effective none, inactive"), so a grant put back by a
+  way back does not look active where the plan releases nothing.
 - The realm sync gives the account's client the exchange scope of the audience
   (`aud-<audience>`, taken from the register, never built from strings), as for an audience
   the account declares itself. For an add-on's account that names the audience itself, the

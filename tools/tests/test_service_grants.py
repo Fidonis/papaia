@@ -1377,6 +1377,66 @@ def test_a_revoke_run_as_root_leaves_the_override_and_says_so(asking, capsys, mo
     assert _registry_override(asking) == before
 
 
+def test_an_account_of_a_module_is_released_for_no_more_than_it_declares():
+    """A platform account declares `read`; a grant of `rw` released it for `rw` at an
+    audience that offers both, and one of `w` alone for `w`."""
+    register = _registered(*ACME)
+    persons = {"requested_by": "host:anna", "confirmed_by": "host:bert"}
+    grants = _grants(register, ("svc-flow-events", "mcp-acme", "rw", "confirmed", persons))
+    plan = _plan(register, [_flow_module(), _acme_module(())], grants)
+    assert plan.service_grants == {"mcp-acme": {"svc-flow-events": ("r",)}}
+    assert any("released with r only" in n for n in plan.notes)
+
+
+def test_a_grant_the_account_declares_none_of_is_inactive_not_a_scope_that_releases_nothing():
+    register = _registered(*ACME)
+    persons = {"requested_by": "host:anna", "confirmed_by": "host:bert"}
+    grants = _grants(register, ("svc-flow-events", "mcp-acme", "w", "confirmed", persons))
+    plan = _plan(register, [_flow_module(), _acme_module(())], grants)
+    assert plan.service_grants == {}
+    assert SCOPE_ACME not in _scopes(plan, "svc-flow-events")
+    assert any("inactive: the account declares none of these effects" in n for n in plan.notes)
+    assert addon_azp.released(plan, [], "mcp-acme") == {}
+
+
+def test_the_list_shows_what_the_plan_releases_next_to_what_is_recorded(asking, capsys):
+    _ask(asking, CONNECT)
+    path = asking["acme"] / "papaia-app.yaml"
+    manifest = yaml.safe_load(path.read_text())
+    manifest["exposes"][0]["service_accounts"][0]["effects"] = ["read", "write"]
+    path.write_text(yaml.safe_dump(manifest))
+    assert cli_addon.cmd_addon_install(_args(asking, accept_names=_hash(asking, capsys))) == 0
+    namespace = argparse.Namespace(config_dir=str(asking["config"]),
+                                   repo_root=str(asking["repo"]), json=False)
+    capsys.readouterr()
+    assert service_grants.cmd_list(namespace) == 0
+    assert "svc-acme-sync -> papaia-connect (rw)  [confirmed]" in capsys.readouterr().out
+
+    def declares(effects):
+        def edit(folder):
+            document = yaml.safe_load((folder / "papaia-app.yaml").read_text())
+            document["exposes"][0]["service_accounts"][0]["effects"] = effects
+            (folder / "papaia-app.yaml").write_text(yaml.safe_dump(document))
+        return edit
+
+    _version_two(asking, lambda f: _ask({"acme": f}, CONNECT), declares(["read"]))
+    _confirmed_upgrade(asking, capsys)
+    capsys.readouterr()
+    assert service_grants.cmd_list(namespace) == 0
+    assert "svc-acme-sync -> papaia-connect (rw)  [confirmed; effective r]" in \
+        capsys.readouterr().out
+    namespace.json = True
+    assert service_grants.cmd_list(namespace) == 0
+    row = json.loads(capsys.readouterr().out)["grants"][0]
+    assert (row["effects"], row["effective_effects"]) == ("rw", "r")
+    # An account that declares none of the recorded effects releases nothing: inactive.
+    declares(["delete"])(asking["v2"])  # the directory the add-on is registered at now
+    namespace.json = False
+    capsys.readouterr()
+    assert service_grants.cmd_list(namespace) == 0
+    assert "effective none, inactive" in capsys.readouterr().out
+
+
 # ── what is shown, and what a refusal leaves behind ─────────────────────────
 
 

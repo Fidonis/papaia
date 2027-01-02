@@ -43,7 +43,9 @@ based on merged pull requests; this file mirrors the published releases.
   upgrade takes back only the rows the upgrade wrote, as it wrote them, and an interrupted
   step puts back the names and the grants. Where the installation cannot be planned, the connection registry's override
   is kept and reported instead of being written without any client, and `service-grant
-  revoke` takes the revoked client out of it. Without a grant nothing changes
+  revoke` takes the revoked client out of it. An account of the platform register is released for no more than it
+  declares (a grant with none of those effects is inactive), and `service-grant list` shows
+  what the plan releases next to what is recorded. Without a grant nothing changes
   (`docs/architecture.md`, "Service grants").
 - **Exact egress hosts set by the operator** (add-on contract generation 33). An add-on that
   declares a frame under `networks.egress.operator_hosts` (`*.example.org`) gets the exact hosts
