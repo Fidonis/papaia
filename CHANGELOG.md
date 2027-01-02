@@ -150,25 +150,12 @@ based on merged pull requests; this file mirrors the published releases.
   `realm sync` and `realm keys apply` name the client and the reason, remove the keys registered
   for that client and apply the other files. `realm sync --check` reports a fail, and
   `realm keys apply` exits 1 while a file of the named module cannot be used.
-- **The erasure probe of a restore and the journal list of `rollback` count journal entries from
-  the start of the backup of the restore point** (#1168).
 - **`doctor model_endpoints` asks the declared hosts while LiteLLM is off** (#1093): it asks from
   `papaia-egress` as agentgateway's source, on a single host too. Until now it skipped them, so a
   host that does not answer now shows as a failed check.
 
 ### Fixed
 
-- **`upgrade --accept-unlisted-images` also accepts the images of the add-on version `--addon-path`
-  moves to** (#1113). Stage 0 checks the images of every add-on the run moves, old and new version,
-  with `--dry-run` too: an image that would be refused stops the upgrade before anything is
-  changed, and `addon rollback` can still go back to the running version. `upgrade --resume` takes
-  the option now, for a stage that refuses a new image; the stage then also confirms the files of a
-  module no bill of materials lists instead of putting it in place withheld. An upgrade started
-  from 1.16.1 or earlier does not check the new version in stage 0 yet.
-- **`upgrade` no longer hangs at "Fetching release tags..."** (#1114). The fetch asks no question
-  (no `git` prompt, SSH in batch mode unless `GIT_SSH_COMMAND`, `GIT_SSH` or `core.sshCommand` is
-  set, no terminal), ends after 60 seconds, names why it failed and goes on with the tags of the
-  checkout. An upgrade started from 1.16.1 or earlier does not do this yet.
 - **A request to forget looks a second time** (#1024) for the same matter, over all entries and
   open suggestions of the person. An open suggestion it finds is dropped; for an entry, Mein
   Bereich asks whether to drop it, and that question ends when the entry does.
@@ -185,6 +172,73 @@ based on merged pull requests; this file mirrors the published releases.
 - **The declaration of the workplace names its projects** (#1153): `person erase` expects the
   category `projects` in the receipt from a workplace 0.7.0 pin on, and the record of processing
   lists it, as it does the files that conversations produce.
+
+## [1.16.2] - 2027-01-02
+
+Release of suite 1.16.2: corrections of the core 1.16.1. The suite matrix is unchanged.
+papaia-manager 1.14.1, papaia-me, papaia-work (papaia-work-bff and papaia-work-web),
+papaia-studio, papaia-flow and papaia-assist keep their versions, and papaia-data stays outside
+the suite.
+
+### What operators will notice
+
+- **An erasure ends `partial` while papaia Flow, Studio, Assist or Data is installed.** `papaia-ctl
+  person erase` names the add-on it did not ask and keeps the account until a version of the add-on
+  declares its data. [docs/person-requests.md](docs/person-requests.md#output-of-a-run) says what
+  to do until then. Requests that ended `done` before may lack these add-ons; check them (#1135).
+- **`restore` ends with exit code 3 while the erasure check holds the platform closed.** The data
+  is restored then. With the profile `lifecycle` the command can take up to about 7 minutes longer.
+  Adapt a script that takes every code but 0 for a failed restore (#1138).
+- **`addon install` no longer reports a complete installation while values are open.** It names them
+  and still exits 0 (#1133).
+- **The first `addon start` can end with exit code 2 on Linux when the operator is not root.** The
+  command names the files that root has to hand over and the `sudo … pki renew` to run; `addon
+  start` works after it. Before, the containers started and restarted without end (#1172).
+- **Existing add-ons keep their Compose project and their volumes.** Two installations on one host
+  that already share an add-on do not separate by themselves (#1132).
+- **The corrections of `upgrade` take effect with the next upgrade.** Stage 0 runs the code of the
+  installed release, so an upgrade from 1.16.1 or earlier still has the faults of #1113 and #1114.
+
+### Release
+
+- `VERSION` is `1.16.2`. The own images papaia-audit, papaia-chat-relay, papaia-docker-gate,
+  papaia-egress, papaia-extract, papaia-lifecycle, papaia-memory, papaia-people, papaia-replay
+  and papaia-websearch are built again with this version from unchanged sources and pinned as
+  `<name>:1.16.2@sha256:<digest>`.
+- The signed bill of materials `compat/suite-1.16.2.yaml` lists every image of the delivery.
+- Core 1.16.2 belongs to the row of suite 1.16.0 and accepts the same manager, module and add-on
+  versions; `compat/suite-kit.yaml` keeps describing suite 1.16.0.
+- `tools/check-image-pins check --mode=release` checks that every pin resolves.
+
+### Fixed
+
+- **The chat keeps the tool calls of a streamed answer that starts without a role.** With
+  agentgateway and a LocalAI chat model, a tool was shown as run with empty arguments, and its
+  server got no request, whenever the model wrote something before the call. An override made for
+  the workaround of #1115 can go after the upgrade (#1115).
+- **Sign-in to the workplace works with a public certificate on the auth host.** When the address
+  of the identity provider is public, `certs/edge-trust.crt` also holds the root certificates this
+  host trusts, so a certificate of a public CA or of a CA the host trusts is accepted. A local
+  address and a certificate bundle of the operator change nothing. The override
+  `WORK_OIDC_CA_FILE: ""` is no longer needed (#1146).
+- **`setup` and `start` under `umask 077` leave the mounted folders readable.** `certs/`,
+  `certs/trust/` and `knowledge-map/` get read and search for everyone whatever the umask, and an
+  installation that is stuck is repaired by the next `papaia-ctl start`. The configuration
+  directory itself stays private (#1147).
+- **`addon start` stops before a container starts when services cannot read their keys**, as `start`
+  does, and names the files and the command that hands them over. Only the certificates of that
+  add-on count. `addon upgrade` and `addon rollback` still only warn (#1172).
+- **The hint about the missing embedding model names the right file**,
+  `overlay/ai/model-gateway/models.yaml` (#1148).
+- **Stage 0 of `upgrade` checks the images of the add-on version `--addon-path` moves to.**
+  `--accept-unlisted-images=NAME` accepts those of the running and of the new version, and a
+  refusal comes before anything is changed, with `--dry-run` too. `upgrade --resume` takes the
+  option for a stage that is still due (#1113).
+- **`upgrade` no longer hangs while it fetches the release tags.** The fetch asks no question, ends
+  after 60 seconds at most and names the reason before the run goes on with the tags of the checkout
+  (#1114).
+- **Restore and rollback count erasure journal entries from the start of the restore point**
+  (#1171).
 - **`addon uninstall --purge-data` deletes folders a container wrote as root** (#1129), such as the
   `keys` folder of an add-on with `client_keys`, through a short-lived container. It ended with a
   traceback, the volumes deleted and the add-on still registered. When the container cannot do it,

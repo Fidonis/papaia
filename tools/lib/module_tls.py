@@ -27,6 +27,7 @@ whether they listen with TLS under `kritis` is not known to the core.
 
 from __future__ import annotations
 
+import os
 from pathlib import Path
 
 from . import security_profile
@@ -120,14 +121,24 @@ def edge_hosts_left(config_dir: Path) -> bool:
     """Whether a stored host of the bundled proxy still names a file of its platform PKI
     directory: after a switch back from `kritis`, until `npm-provision` has rewritten the
     hosts it owns through the running proxy, and for as long as a host made by hand does.
-    nginx does not start without the files (Fidonis/papaia#1136)."""
-    for path in (config_dir / _EDGE_HOST_FILES).rglob("*.conf"):
-        try:
-            if f"{EDGE_TLS_DIR}/" in path.read_text(encoding="utf-8", errors="replace"):
+    nginx does not start without the files (Fidonis/papaia#1136).
+
+    The proxy hands its data directory to root. Made under `umask 077` it is then closed to
+    an operator without root, who cannot tell what the hosts name: True, since the
+    directory in the proxy does no harm and a missing one keeps it from starting."""
+    closed: list[OSError] = []
+    for folder, _, names in os.walk(config_dir / _EDGE_HOST_FILES, onerror=closed.append):
+        for name in names:
+            if not name.endswith(".conf"):
+                continue
+            try:
+                text = (Path(folder) / name).read_text(encoding="utf-8", errors="replace")
+            except OSError as exc:
+                closed.append(exc)
+                continue
+            if f"{EDGE_TLS_DIR}/" in text:
                 return True
-        except OSError:
-            continue
-    return False
+    return any(isinstance(exc, PermissionError) for exc in closed)
 
 
 def edge_override() -> dict:
