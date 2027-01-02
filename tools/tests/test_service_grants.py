@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import shutil
 import subprocess
 from pathlib import Path
@@ -1364,17 +1365,206 @@ def test_a_revoke_takes_the_client_out_of_the_override_while_the_plan_fails(
     assert "svc-acme-sync" not in _registry_override(asking)
 
 
-def test_a_revoke_run_as_root_leaves_the_override_and_says_so(asking, capsys, monkeypatch):
+def _listed(where: dict, capsys) -> None:
+    """`acme` installed with its grant of the registry's audience, and in the override."""
+    _ask(where, CONNECT)
+    assert cli_addon.cmd_addon_install(_args(where, accept_names=_hash(where, capsys))) == 0
+    me_connect.generate_override(where["config"], where["repo"])
+    assert "svc-acme-sync=acme" in _registry_override(where)
+    capsys.readouterr()
+
+
+def _revoke_command(where: dict) -> argparse.Namespace:
+    return argparse.Namespace(config_dir=str(where["config"]), repo_root=str(where["repo"]),
+                              account="svc-acme-sync", audience=CONNECT)
+
+
+def _as_root(monkeypatch) -> list[tuple[int, int, int]]:
+    """From here the run takes the way of a run as root; returns (inode, uid, gid) of every
+    file it hands over. Nothing may change its owner by path."""
+    handed: list[tuple[int, int, int]] = []
+    fchown = os.fchown
+
+    def recorded(fd, uid, gid):
+        handed.append((os.fstat(fd).st_ino, uid, gid))
+        fchown(fd, uid, gid)
+
+    monkeypatch.setattr(os, "geteuid", lambda: 0)
+    monkeypatch.setattr(os, "fchown", recorded)
+    monkeypatch.setattr(os, "chown", lambda *_a, **_k: pytest.fail("chown by path"))
+    return handed
+
+
+@pytest.mark.parametrize("sudo_user", ["", "berta"], ids=["root-run", "second-operator"])
+def test_a_revoke_run_as_root_takes_the_client_out_and_keeps_the_owner_of_the_override(
+    asking, capsys, monkeypatch, sudo_user
+):
+    """A run as root left the override alone, so a revoked client stayed listed for as long
+    as the installation could not be planned: in a configuration directory that root owns as
+    much as for a second host account that runs `sudo`."""
+    _listed(asking, capsys)
+    monkeypatch.setenv("SUDO_USER", sudo_user)
+    _break_plan(monkeypatch)
+    handed = _as_root(monkeypatch)
+    assert service_grants.cmd_revoke(_revoke_command(asking)) == 0
+    assert "taken out of the registry's list of service clients" in capsys.readouterr().out
+    assert "svc-acme-sync" not in _registry_override(asking)
+    path = asking["config"] / "overrides" / me_connect.OVERRIDE
+    directory = asking["config"].stat()
+    assert path.stat().st_mode & 0o777 == 0o644
+    assert path.stat().st_ino in [inode for inode, *_ in handed]
+    assert {(uid, gid) for _, uid, gid in handed} == {(directory.st_uid, directory.st_gid)}
+    assert not [p for p in path.parent.iterdir() if p.name.endswith(".tmp")]
+
+
+@pytest.mark.parametrize("linked", ["folder", "file"])
+def test_a_run_as_root_does_not_write_the_override_through_a_link(
+    asking, capsys, monkeypatch, linked
+):
+    _listed(asking, capsys)
+    folder, elsewhere = asking["config"] / "overrides", asking["tmp"] / "elsewhere"
+    if linked == "folder":
+        folder.rename(elsewhere)
+        folder.symlink_to(elsewhere)
+        target = elsewhere / me_connect.OVERRIDE
+    else:
+        (folder / me_connect.OVERRIDE).rename(elsewhere)
+        (folder / me_connect.OVERRIDE).symlink_to(elsewhere)
+        target = elsewhere
+    before = target.read_bytes()
+    _break_plan(monkeypatch)
+    _as_root(monkeypatch)
+    assert service_grants.cmd_revoke(_revoke_command(asking)) == 0
+    assert "could not be taken out of the registry's list" in capsys.readouterr().err
+    assert target.read_bytes() == before
+    assert _states(asking) == [("svc-acme-sync", CONNECT, "revoked")]
+
+
+def test_an_uninstall_takes_the_client_out_of_the_override_while_the_plan_fails(
+    asking, capsys, monkeypatch
+):
+    """Only `revoke` did: an add-on uninstalled while the installation could not be planned
+    stayed listed, and the registry does not start with a client whose names are gone."""
+    _listed(asking, capsys)
+    _break_plan(monkeypatch)
+    assert cli_addon.cmd_addon_uninstall(_args(asking, purge_data=False)) == 0
+    assert "taken out of the registry's list of service clients" in capsys.readouterr().out
+    assert "svc-acme-sync" not in _registry_override(asking)
+
+
+def test_an_upgrade_that_drops_the_grant_takes_the_client_out_while_the_plan_fails(
+    asking, capsys, monkeypatch
+):
+    _listed(asking, capsys)
+    _version_two(asking, lambda f: _rename_account(f, "svc-acme-sync", "svc-acme-other"))
+    _break_plan(monkeypatch)
+    _confirmed_upgrade(asking, capsys)
+    assert _states(asking) == []
+    assert "svc-acme-sync" not in _registry_override(asking)
+
+
+def test_a_way_back_lists_the_client_again_with_the_grant_it_restores(
+    asking, capsys, monkeypatch
+):
+    """Without a plan nothing else would list it: the grant was back and the registry,
+    recreated from the override, would have refused the service."""
+    _listed(asking, capsys)
+    _version_two(asking, lambda f: _rename_account(f, "svc-acme-sync", "svc-acme-other"))
+    _break_plan(monkeypatch)
+    _confirmed_upgrade(asking, capsys)
+    assert "svc-acme-sync" not in _registry_override(asking)
+    assert cli_addon.cmd_addon_rollback_apply(_args(asking, automatic=True)) == 0
+    assert _grants_recorded(asking) == [("svc-acme-sync", CONNECT, True)]
+    assert "svc-acme-sync=acme" in _registry_override(asking)
+
+
+def test_a_step_interrupted_after_a_removal_leaves_the_client_listed(
+    asking, capsys, monkeypatch
+):
+    _listed(asking, capsys)
+    _version_two(asking, lambda f: _rename_account(f, "svc-acme-sync", "svc-acme-other"))
+    _break_plan(monkeypatch)
+    original = service_grants.forget
+
+    def then_interrupted(*args, **kwargs):
+        original(*args, **kwargs)
+        assert "svc-acme-sync" not in _registry_override(asking)
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(service_grants, "forget", then_interrupted)
+    with pytest.raises(KeyboardInterrupt):
+        _confirmed_upgrade(asking, capsys)
+    assert _grants_recorded(asking) == [("svc-acme-sync", CONNECT, True)]
+    assert "svc-acme-sync=acme" in _registry_override(asking)
+
+
+def test_a_way_back_takes_the_client_out_with_the_row_it_takes_back(asking, capsys, monkeypatch):
+    accepted = _asking_v2(asking, capsys)
+    apply = _args(asking, path=str(asking["v2"]), accept_names=accepted)
+    assert cli_addon.cmd_addon_upgrade_apply(apply) == 0
+    me_connect.generate_override(asking["config"], asking["repo"])
+    assert "svc-acme-sync=acme" in _registry_override(asking)
+    _break_plan(monkeypatch)
+    assert cli_addon.cmd_addon_rollback_apply(_args(asking, automatic=True)) == 0
+    assert _states(asking) == []
+    assert "svc-acme-sync" not in _registry_override(asking)
+
+
+def _fail_one_audit_row(monkeypatch, error: BaseException) -> None:
+    """The audit row of the next grant decision cannot be written."""
+    write = rs.AuditLog.write
+    failed: list = []
+
+    def once(self, change, outcome, *args, **kwargs):
+        if not failed and change.kind == service_grants.KIND and outcome == "allowed":
+            failed.append(change)
+            raise error
+        return write(self, change, outcome, *args, **kwargs)
+
+    monkeypatch.setattr(rs.AuditLog, "write", once)
+
+
+@pytest.mark.parametrize(
+    "error", [OSError("no space left on device"), KeyboardInterrupt()],
+    ids=["error", "interrupt"],
+)
+def test_a_grant_stored_without_its_audit_row_is_taken_back(asking, capsys, monkeypatch, error):
+    """The way back learnt of a row only after its audit row: the names went back and the
+    confirmed grant stayed."""
+    accepted = _asking_v2(asking, capsys)
+    before = _records(asking).provenance["acme"].content
+    apply = _args(asking, path=str(asking["v2"]), accept_names=accepted)
+    with monkeypatch.context() as patched:
+        _fail_one_audit_row(patched, error)
+        if isinstance(error, OSError):
+            assert cli_addon.cmd_addon_upgrade_apply(apply) == 2
+        else:
+            with pytest.raises(KeyboardInterrupt):
+                cli_addon.cmd_addon_upgrade_apply(apply)
+    assert _records(asking).provenance["acme"].content == before
+    assert _grants_recorded(asking) == []
+
+
+def test_a_removal_stored_without_its_audit_row_is_put_back(asking, capsys, monkeypatch):
     _ask(asking, CONNECT)
     assert cli_addon.cmd_addon_install(_args(asking, accept_names=_hash(asking, capsys))) == 0
-    me_connect.generate_override(asking["config"], asking["repo"])
-    before = _registry_override(asking)
-    monkeypatch.setattr(service_grants.os, "geteuid", lambda: 0)
+    _version_two(asking, lambda f: _rename_account(f, "svc-acme-sync", "svc-acme-other"))
     capsys.readouterr()
-    service_grants._drop_registry_client(asking["config"], "svc-acme-sync")
-    assert "stays in the registry's list of service clients until the next" in \
-        capsys.readouterr().out
-    assert _registry_override(asking) == before
+    assert cli_addon.cmd_addon_upgrade_plan(_args(asking, path=str(asking["v2"]), json=True)) == 0
+    accepted = json.loads(capsys.readouterr().out)["names"]["hash"]
+    before = _records(asking).provenance["acme"].content
+    _fail_one_audit_row(monkeypatch, OSError("no space left on device"))
+    apply = _args(asking, path=str(asking["v2"]), accept_names=accepted)
+    assert cli_addon.cmd_addon_upgrade_apply(apply) == 2
+    assert _records(asking).provenance["acme"].content == before
+    assert _grants_recorded(asking) == [("svc-acme-sync", CONNECT, True)]
+
+
+def test_approving_for_a_platform_account_says_that_the_grant_is_capped(host, capsys):
+    assert service_grants.cmd_approve(_command(host)) == 4
+    digest = next(w for w in capsys.readouterr().err.split() if w.startswith("sha256:"))
+    assert service_grants.cmd_approve(_command(host, accept_grant=digest)) == 0
+    assert "releases no more than the effects svc-flow-events declares" in capsys.readouterr().out
 
 
 def test_an_account_of_a_module_is_released_for_no_more_than_it_declares():

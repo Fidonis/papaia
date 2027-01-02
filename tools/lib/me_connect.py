@@ -47,10 +47,12 @@ that changes nothing writes none.
 
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import re
 import sys
+from collections.abc import Callable
 from pathlib import Path
 
 import yaml
@@ -298,15 +300,27 @@ def _render(doc: dict) -> bytes:
     return common.with_generated_marker(body).encode()
 
 
-def _replace_override(config_dir: Path, path: Path, target: bytes | None, change) -> None:
+def _replace_override(
+    config_dir: Path, path: Path, target: bytes | None, change, place=None
+) -> None:
     """Replace the override atomically (written next to it, then renamed) or remove it, with
-    one audit row of the change, also where it fails."""
+    one audit row of the change, also where it fails. `place` is set in a run as root
+    (`pairing_approval._place`): the override and the audit files are then opened through its
+    descriptors, and what is created is handed to the owner of the configuration directory."""
+    from . import config_owner  # POSIX only, and this module is imported on Windows too
     from . import realm_sync as rs  # the realm sync imports the render path
 
-    with rs.AuditLog(rs.audit_path(config_dir), rs.new_correlation_id(), writer=WRITER) as audit:
+    audit_file = rs.audit_path(config_dir)
+    owned: dict = {}
+    if place is not None:
+        owned = {"folder": place.folder(audit_file.parent.relative_to(config_dir)),
+                 "owner": place.owner}
+    with rs.AuditLog(audit_file, rs.new_correlation_id(), writer=WRITER, **owned) as audit:
         try:
             if target is None:
                 path.unlink(missing_ok=True)
+            elif place is not None:
+                _write_for_owner(place, path, target)
             else:
                 path.parent.mkdir(parents=True, exist_ok=True)
                 tmp = path.with_name(f".{path.name}.{os.getpid()}.tmp")
@@ -317,41 +331,111 @@ def _replace_override(config_dir: Path, path: Path, target: bytes | None, change
                     fh.flush()
                     os.fsync(fh.fileno())
                 os.replace(tmp, path)
-        except OSError:
+        except (OSError, config_owner.OwnerError):
             audit.write(change, "error", "io", host=True)
             raise
         audit.write(change, "allowed", host=True)
 
 
-def drop_client(config_dir: Path, account: str) -> bool:
-    """Take one account's client out of the override on disk, from the file alone: a revoke
-    never waits for a plan that may not be buildable. True when the override changed. The
-    running registry is recreated from it by the command that brings it up (`start`)."""
-    from . import realm_sync as rs  # the realm sync imports the render path
+def _write_for_owner(place, path: Path, target: bytes) -> None:
+    """The override as a run as root writes it: a new file next to it, in the folder opened
+    without following a link, handed to the owner of the configuration directory and renamed
+    over the old one. Nothing else changes its owner."""
+    from . import config_owner
+
+    folder = place.folder(path.parent.relative_to(place.config_dir))
+    tmp = f".{path.name}.{os.getpid()}.tmp"
+    fd = config_owner.open_file(folder, tmp, os.O_WRONLY | os.O_CREAT, place.owner,
+                                path.with_name(tmp), exclusive=True)
+    try:
+        with os.fdopen(fd, "wb") as fh:
+            os.fchmod(fh.fileno(), 0o644)
+            fh.write(target)
+            fh.flush()
+            os.fsync(fh.fileno())
+        os.rename(tmp, path.name, src_dir_fd=folder, dst_dir_fd=folder)
+    except BaseException:
+        with contextlib.suppress(FileNotFoundError):
+            os.unlink(tmp, dir_fd=folder)
+        raise
+
+
+def _read_for_owner(place, path: Path) -> bytes:
+    """The override as a run as root reads it: in the folder opened without following a link,
+    a file with one link of the owner of the configuration directory, or of root, whose runs
+    write it too."""
+    from . import config_owner
+
+    folder = place.folder(path.parent.relative_to(place.config_dir))
+    owner = place.owner
+    if os.stat(path.name, dir_fd=folder, follow_symlinks=False).st_uid == 0:
+        owner = (0, 0)
+    fd = config_owner.open_file(folder, path.name, os.O_RDONLY, owner, path)
+    with os.fdopen(fd, "rb") as fh:
+        return fh.read()
+
+
+def _edit_clients(config_dir: Path, edit: Callable[[list[str]], list[str]]) -> bool:
+    """Rewrite the service clients of the override on disk, from the file alone: `edit` gets
+    the listed `account=service` items and returns the ones to list. True when the override
+    changed, False when there is none or nothing changes in it; raises where it cannot be
+    read or written. As root the new file belongs to the owner of the configuration
+    directory (lib/config_owner.py)."""
+    from . import pairing_approval as pa  # both import the render path
+    from . import realm_sync as rs
 
     path = config_dir / "overrides" / OVERRIDE
-    try:
-        doc = yaml.safe_load(path.read_text(encoding="utf-8"))
-    except (OSError, UnicodeDecodeError, yaml.YAMLError):
+    if not path.is_file():
         return False
-    env = (((doc or {}).get("services") or {}).get(REGISTRY_SERVICE) or {}).get("environment")
-    value = env.get(SERVICE_VARIABLE) if isinstance(env, dict) else None
-    if not isinstance(value, str) or not value:
-        return False
-    items = [i for i in value.split(",") if i]
-    kept = [i for i in items if i.split("=", 1)[0] != account]
-    if kept == items:
-        return False
-    if kept:
-        env[SERVICE_VARIABLE] = ",".join(kept)
-    else:
-        env.pop(SERVICE_VARIABLE, None)
-    change = rs.Change("file", OVERRIDE_REF, "override written", "override.write")
-    try:
-        _replace_override(config_dir, path, _render(doc), change)
-    except (OSError, rs.RealmSyncError):
-        return False
+    as_root = os.geteuid() == 0
+    with pa._place(config_dir, create=False) if as_root else contextlib.nullcontext() as place:
+        content = path.read_bytes() if place is None else _read_for_owner(place, path)
+        try:
+            doc = yaml.safe_load(content.decode("utf-8"))
+        except (UnicodeDecodeError, yaml.YAMLError) as exc:
+            raise rs.RealmSyncError(f"{path} cannot be read: {exc}") from None
+        env = (((doc or {}).get("services") or {}).get(REGISTRY_SERVICE) or {}).get("environment")
+        value = env.get(SERVICE_VARIABLE, "") if isinstance(env, dict) else None
+        if not isinstance(value, str):
+            return False
+        items = [i for i in value.split(",") if i]
+        listed = edit(items)
+        if listed == items:
+            return False
+        if listed:
+            env[SERVICE_VARIABLE] = ",".join(listed)
+        else:
+            env.pop(SERVICE_VARIABLE, None)
+        change = rs.Change("file", OVERRIDE_REF, "override written", "override.write")
+        _replace_override(config_dir, path, _render(doc), change, place)
     return True
+
+
+def drop_client(config_dir: Path, account: str, taken: list[str] | None = None) -> bool:
+    """Take one account's client out of the override on disk (`_edit_clients`): neither a
+    revoke nor the removal of a grant waits for a plan that may not be buildable. `taken`
+    gets the items taken out, before the write, so that a way back can list them again
+    (`restore_clients`). The running registry is recreated from the override by the command
+    that brings it up (`start`)."""
+
+    def without(items: list[str]) -> list[str]:
+        kept = [i for i in items if i.split("=", 1)[0] != account]
+        if taken is not None:
+            taken.extend(i for i in items if i not in kept)
+        return kept
+
+    return _edit_clients(config_dir, without)
+
+
+def restore_clients(config_dir: Path, clients: list[str]) -> bool:
+    """List again what `drop_client` took out, for grants that a way back restored."""
+
+    def with_clients(items: list[str]) -> list[str]:
+        named = {i.split("=", 1)[0] for i in items}
+        return items + [c for c in clients
+                        if _SERVICE_ITEM_RE.match(c) and c.split("=", 1)[0] not in named]
+
+    return _edit_clients(config_dir, with_clients)
 
 
 def generate_override(config_dir: Path, repo_root: Path | None = None) -> Path | None:

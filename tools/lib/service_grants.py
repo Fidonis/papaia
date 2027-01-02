@@ -39,7 +39,6 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
-import os
 import sys
 from dataclasses import dataclass, replace
 from pathlib import Path
@@ -383,11 +382,13 @@ def decide(
         else:
             grants[index] = updated
         with pa._audit(config_dir, person, place) as audit:
+            # Noted before the write: the way back then also takes back a row whose audit row
+            # could not be written; `undo` skips a row that is not as `after` says.
+            if made is not None:
+                made.append({"before": None if index is None else _row(current[index]),
+                             "after": _row(updated)})
             _store(config_dir, register, grants, place)
             audit.write(pa._change(gid, operation, KIND), "allowed", host=True, detail=detail)
-        if made is not None:
-            made.append({"before": None if index is None else _row(current[index]),
-                         "after": _row(updated)})
     return outcome
 
 
@@ -422,7 +423,8 @@ def forget(config_dir: Path, accounts: set[str], audiences: set[str],
     `audiences` (with `serving`, only the ones bound to that module or to none) and those
     bound to `modules`. A revoked row goes only with the add-on whose account it is, so the
     operator's "no" holds when the serving add-on comes back; with `keep_revoked` (an upgrade
-    or rollback) none goes. Returns what was removed; `made` gets each row removed as
+    or rollback) none goes. An account that loses a grant of the registry's audience leaves
+    the registry's override. Returns what was removed; `made` gets each row removed as
     `{"before": row, "after": None}`, taken under the lock."""
     if not rs.service_grants_path(config_dir).exists():
         return []
@@ -440,12 +442,16 @@ def forget(config_dir: Path, accounts: set[str], audiences: set[str],
         if not gone:
             return []
         with pa._audit(config_dir, None, place) as audit:
+            if made is not None:  # before the write, as in `decide`
+                made.extend({"before": _row(g), "after": None} for g in gone)
             _store(config_dir, register, [g for g in current if g not in gone], place)
             for grant in gone:
                 audit.write(pa._change(_gid(grant.account, grant.audience), "revoke", KIND),
                             "allowed", host=True)
-        if made is not None:
-            made.extend({"before": _row(g), "after": None} for g in gone)
+    # Also a revoked row: its `revoke` may have found the override unwritable. A row that
+    # still waited never listed anybody.
+    _leave_registry(config_dir,
+                    [(g.account, g.audience) for g in gone if g.confirmed or g.revoked], made)
     return [describe(g) for g in gone]
 
 
@@ -497,6 +503,9 @@ def undo(config_dir: Path, made: list[dict]) -> list[str]:
             _store(config_dir, register, list(current.values()), place)
             for pair, operation, _ in done:
                 audit.write(pa._change(_gid(*pair), operation, KIND), "allowed", host=True)
+    confirmed = {pair for pair, *_ in done if pair in current and current[pair].confirmed}
+    _leave_registry(config_dir, [pair for pair, *_ in done if pair not in confirmed])
+    _return_to_registry(config_dir, made, confirmed)
     return [f"service grant {text}" for *_, text in done]
 
 
@@ -791,22 +800,66 @@ def cmd_approve(args: argparse.Namespace) -> int:
     if (args.account, "service-account") in register.installed:
         print(f"{args.account} belongs to an add-on: the grant counts only while its manifest "
               f"names {args.audience}, and releases no more than the effects it declares.")
+    else:
+        print(f"The grant releases no more than the effects {args.account} declares.")
     pa.refresh_catalog(config_dir, Path(args.repo_root))
     return 0
 
 
-def _drop_registry_client(config_dir: Path, account: str) -> None:
-    """A revoked client leaves the registry's override from the grants alone, so that the
-    revocation does not wait for a plan that cannot always be built; `start` recreates the
-    registry from it. Not as root: the override belongs to the account that ran setup, and
-    its next `start` writes it."""
+def _leave_registry(
+    config_dir: Path, pairs: list[tuple[str, str]], made: list[dict] | None = None
+) -> None:
+    """The accounts of `pairs` (account, audience) whose grant of the registry's audience was
+    taken away leave the registry's override at once. A row of `made` that says such a grant
+    was removed gets what was taken out (`clients`), for the way back."""
+    for account in sorted({a for a, audience in pairs if audience == REGISTRY_AUDIENCE}):
+        taken: list[str] = []
+        for change in made or []:
+            if change["after"] is None and (
+                change["before"]["account"], change["before"]["audience"]
+            ) == (account, REGISTRY_AUDIENCE):
+                change["clients"] = taken
+        _drop_registry_client(config_dir, account, taken)
+
+
+def _return_to_registry(config_dir: Path, made: list[dict], restored: set) -> None:
+    """A way back that restored a confirmed grant lists its client again as it was listed:
+    the next render does that only where the installation can be planned."""
     from . import me_connect
 
-    if os.geteuid() == 0:
-        print(f"{account} stays in the registry's list of service clients until the next "
-              "'papaia-ctl start' of the account that ran setup writes it again.")
+    clients = [
+        client
+        for change in made
+        if (row := change["before"]) and (row["account"], row["audience"]) in restored
+        for client in change.get("clients") or []
+    ]
+    if not clients:
         return
-    if me_connect.drop_client(config_dir, account):
+    try:
+        me_connect.restore_clients(config_dir, clients)
+    except (OSError, pa.PairingError, rs.RealmSyncError) as exc:
+        print("WARNING: the registry's list of service clients could not be put back "
+              f"({exc}). 'papaia-ctl start' writes it again once the installation can be "
+              "planned.", file=sys.stderr)
+
+
+def _drop_registry_client(
+    config_dir: Path, account: str, taken: list[str] | None = None
+) -> None:
+    """A client whose grant was revoked or removed leaves the registry's override from the
+    grants alone, so that this does not wait for a plan that cannot always be built; the
+    registry follows when it is recreated from the override. An override that cannot be
+    written is a warning: what was decided on the grant stands."""
+    from . import me_connect
+
+    try:
+        dropped = me_connect.drop_client(config_dir, account, taken)
+    except (OSError, pa.PairingError, rs.RealmSyncError) as exc:
+        print(f"WARNING: {account} could not be taken out of the registry's list of service "
+              f"clients ({exc}). It stays listed until 'papaia-ctl start' can plan the "
+              "installation and writes the list again.", file=sys.stderr)
+        return
+    if dropped:
         print(f"{account} is taken out of the registry's list of service clients; "
               "'papaia-ctl start' recreates the registry without it.")
 
@@ -819,8 +872,7 @@ def cmd_revoke(args: argparse.Namespace) -> int:
     except (pa.PairingError, rs.RealmSyncError) as exc:
         return _fail(exc)
     print(f"revoked: {args.account} -> {args.audience}; the next realm sync removes it.")
-    if args.audience == REGISTRY_AUDIENCE:
-        _drop_registry_client(config_dir, args.account)
+    _leave_registry(config_dir, [(args.account, args.audience)])
     pa.refresh_catalog(config_dir, Path(args.repo_root))
     return 0
 

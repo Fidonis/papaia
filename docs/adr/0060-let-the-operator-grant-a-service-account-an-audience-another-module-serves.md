@@ -181,18 +181,21 @@ revoked, inactive) produces none of them.
   registry from the override (on one host), and otherwise say to run `start`. An installation
   that cannot be planned is not read as "nobody is granted": the override stays as it was and
   the command says so as an error, since a registry recreated without its service clients
-  would refuse every service that was let in. So that a revoked client does not stay in the
-  override for as long as that lasts, `service-grant revoke` takes that account's client out
-  of the override itself, from the grants alone (not as root, where the next `start` of the
-  account that ran setup does it).
+  would refuse every service that was let in. So that a client whose grant is gone does not
+  stay in the override for as long as that lasts, `service-grant revoke` takes that account's
+  client out of the override itself, from the grants alone, and so do the add-on commands that
+  remove a grant. A way back that restores such a grant lists the client again. A run as root
+  does the same: the new file belongs to the owner of the configuration directory, whether
+  that is root or the account a second host account runs `sudo` against.
 
 A revocation, like any change of a grant, takes effect with the next `realm sync` (`start`
 runs it): the client loses the scope and the allow list the entry then. A token the account
 already holds stays valid for the lifetime of an access token (`accessTokenLifespan`, up to
 240 s). The catalog's `azp` is rendered by the command that made the change, except when it
 ran as root (`sudo`, the second person's run), which leaves it to the next `start` or
-`realm sync`; the registry's override and its service clients follow `start`. `papaia-ctl
-start` makes all of it effective now.
+`realm sync`; a new service client reaches the registry's override with `start`, while one
+whose grant is gone leaves it at once (above). `papaia-ctl start` makes all of it effective
+now.
 
 ### Where the request comes from
 
