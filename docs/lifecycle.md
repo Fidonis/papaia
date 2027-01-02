@@ -76,7 +76,7 @@ reconciles without events:
 1. **Gap revoke.** When the last successful read of the events is older than Keycloak's
    event retention (7 days), a deactivation followed by a reactivation inside that gap
    cannot be told apart from an active account. The service then removes every consent
-   at a holder client (`flow-engine`, `assist-gate`) of every member of `papaia-persons`,
+   at a holder client (`flow-engine`, `assist-gate`, `papaia-messenger-gate`) of every member of `papaia-persons`,
    active or not, writes one audit row `lifecycle.gap_revoke` (the event
    `lifecycle_gap_revoke`: `detail.reason`, with the number of consents and of persons)
    and `papaia-ctl doctor lifecycle` warns for 7 days. The persons grant their
@@ -95,7 +95,8 @@ reconciles without events:
    more than 60 s after it happened (the service was stopped, or Keycloak could not be
    read), may have been a deactivation undone before the read: admin events are stored
    without representations (see below), so the event does not say. The account then
-   loses every consent at a holder client (`flow-engine`, `assist-gate`) created before
+   loses every consent at a holder client (`flow-engine`, `assist-gate`,
+   `papaia-messenger-gate`) created before
    that event, one `lifecycle.consent_delete` row each. A delegation granted after the
    event stays; other consents stay. An ordinary change (name, mail) during a stop or a
    restart therefore also ends that person's delegations; they grant them anew.
@@ -662,7 +663,7 @@ step with `detail.kind`):
 | `session_revoke` | covered by the logout below |
 
 Then every member of `papaia-persons` is logged out and its consents at the holder
-clients (`flow-engine`, `assist-gate`) are removed, and `global_since` is set to now.
+clients (`flow-engine`, `assist-gate`, `papaia-messenger-gate`) are removed, and `global_since` is set to now.
 papaia-replay deletes in chat and model gateway (`chat_sessions_reset`, `erase_subject`
 for entries of `core-chat` and `model-gateway`, `key_revoke`); every module whose seq is
 higher gets `POST /internal/lifecycle` `erasure-replay` (its answer must report the
@@ -942,7 +943,8 @@ volume and the key.
 
 The revocation list does not cover what a restore point brings back from before it: the
 realm's sessions and the consents behind delegations. `restore` runs `papaia-ctl
-post-restore` for that (realm "not before", consents of `flow-engine` and `assist-gate`); see
+post-restore` for that (realm "not before", consents of `flow-engine`, `assist-gate` and
+`papaia-messenger-gate`); see
 the README.
 
 ## Health

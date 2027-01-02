@@ -498,7 +498,7 @@ switch of their own. The table is the same as in that module (a test compares th
 | Realm `sslRequired` | `external` | `all` |
 | Configured public hosts | http or https | https only |
 | Offline sessions, idle / max age (days) | default 90 / 180, up to 365 / 365 | default and upper bound 7 / 30 |
-| TLS between containers | ends at the reverse proxy; the audit ingest uses mutual TLS with its own CA | as `standard`, and Flow, the assistant, Me, the workplace and the connection registry are reached over TLS of the platform CA; a plain upstream of them is refused at render |
+| TLS between containers | ends at the reverse proxy; the audit ingest uses mutual TLS with its own CA | as `standard`, and Flow, the assistant, the messenger, Me, the workplace and the connection registry are reached over TLS of the platform CA; a plain upstream of them is refused at render |
 | Platform certificates | issued for every `pki:` request | issued for every `pki:` request |
 | Add-on without a `pki:` request | allowed | refused |
 | Admin console window at the edge (`papaia-ctl keycloak-console`) | up to `KEYCLOAK_CONSOLE_WINDOW_MAX_MINUTES` (default 0: off) | refused |
@@ -508,9 +508,9 @@ switch of their own. The table is the same as in that module (a test compares th
 
 The table says what the core enforces today. Under `kritis` an add-on cannot run without
 certificates of the platform PKI ([pki.md](pki.md)). The proxy forwards to the interfaces
-of Flow, the assistant, Me (`me-web`) and the workplace (`work-web`) with https, checks the
-certificate against the platform CA under the service's name and presents its own client
-certificate; the catalog gives Flow, the assistant, the workplace's module API
+of Flow, the assistant, the messenger, Me (`me-web`) and the workplace (`work-web`) with
+https, checks the certificate against the platform CA under the service's name and presents
+its own client certificate; the catalog gives Flow, the assistant, the messenger, the workplace's module API
 (`papaia-work-bff`) and the connection registry https addresses, so Me calls the assistant
 and the workplace over TLS. A module service without a server certificate for the name it is
 reached under stops the render ([pki.md](pki.md#tls-to-the-module-services)). Whether
@@ -579,9 +579,9 @@ and their retention in the records of processing.
 
 ## Delegation lifetime
 
-A delegation is the offline session a person grants Flow (`flow-engine`) or the assistant
-(`assist-gate`) to act on their behalf. How long it lives is one setting of the
-installation, the same for both holders because Keycloak keeps it per realm:
+A delegation is the offline session a person grants Flow (`flow-engine`), the assistant
+(`assist-gate`) or the messenger (`papaia-messenger-gate`) to act on their behalf. How long
+it lives is one setting of the installation, the same for every holder because Keycloak keeps it per realm:
 
 | Setting | Meaning | `standard` | `kritis` |
 |---|---|---|---|

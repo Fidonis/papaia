@@ -40,9 +40,9 @@ What it manages:
   exactly its confirmed pairings (at most 12), never a default scope; an `aud-*` scope is
   removed from the realm's default scopes and from every unmanaged client that can obtain
   a token;
-- `offline_access` only at `flow-engine` and `assist-gate`, and only when Flow or the
-  assistant declare `delegation` with purposes of their own; it is removed from every other
-  client and from the realm's default scopes;
+- `offline_access` only at `flow-engine`, `assist-gate` and `papaia-messenger-gate`, and only
+  when Flow, the assistant or the messenger declare `delegation` with purposes of their own;
+  it is removed from every other client and from the realm's default scopes;
 - `person_id` (the Keycloak user id, claim of one client mapper, access token and
   introspection only) in every token of a managed client that issues tokens for persons,
   so a token exchanged for a module audience names the person; Flow's console gets it from
@@ -97,6 +97,8 @@ What it manages:
 - the assistant's API `assist-api`, a sign-in client that is its own audience:
   `aud-assist-api` as an optional sign-in scope while the assistant serves `assist-api`,
   so the token of its own sign-in names it; never a default scope;
+- the messenger's pages `papaia-messenger-ui`, a sign-in client without token exchange:
+  `aud-papaia-messenger-me` the same way while the messenger serves that audience;
 - a client role of a managed client includes no role but other roles of that client:
   Keycloak puts a client's own roles, with their composites, into its token scope
   whatever `fullScopeAllowed` says;
@@ -396,10 +398,13 @@ PERSON_ID_MAPPER = {
 # so this is its only `aud-*` scope and no pair policy applies to it.
 # The command line of Flow (`flow-cli`, public, device flow) calls the same API as the
 # console and exchanges no token either, so `aud-flow` is its only one (Fidonis/papaia#1134).
+# The pages of the messenger sign in with a client of their own for the audience of its
+# module API, whose client is bearer-only; that client exchanges no token either.
 SIGN_IN_AUDIENCES = {
     "flow-console": ("flow",),
     "flow-cli": ("flow",),
     "assist-api": ("assist-api",),
+    "papaia-messenger-ui": ("papaia-messenger-me",),
 }
 # A server that runs the kit's check chain takes a person's module roles only from the flat
 # claim `roles` (papaia-kit contract/authz.md, step 6), and its tokens come from clients
@@ -486,9 +491,15 @@ PLATFORM_PAIRS = frozenset({
 PLATFORM_PERSON = "platform"
 
 # Delegation (offline sessions) is held at exactly one client per purpose family.
-HOLDERS = {"flow": ("papaia-flow", "flow-engine"), "assist": ("papaia-assist", "assist-gate")}
+HOLDERS = {
+    "flow": ("papaia-flow", "flow-engine"),
+    "assist": ("papaia-assist", "assist-gate"),
+    "messenger": ("papaia-messenger", "papaia-messenger-gate"),
+}
 HOLDER_CLIENTS = frozenset(client for _, client in HOLDERS.values())
-PURPOSES = frozenset({"flow.run", "assist.event", "assist.room-check", "assist.tools"})
+PURPOSES = frozenset(
+    {"flow.run", "assist.event", "assist.room-check", "assist.tools", "messenger.start"}
+)
 # Bounds of a manifest's `delegation.max_idle_days` / `max_age_days` (exposes.v1 1.2.0):
 # what a module is built for. The lifetime in effect is the installation setting
 # (delegation_lifetime), never these values.
@@ -2906,7 +2917,11 @@ def build_plan(
                 exchange_scopes[scope] = audience
                 clients[client_id].optional_scopes.add(scope)
 
-    for holder in holders:
+    for holder in sorted(holders):
+        if holder not in clients:
+            raise RealmSyncError(
+                f"delegation: the holder client {holder} is not in the naming register"
+            )
         clients[holder].optional_scopes.add(OFFLINE)
     scope_roles = _plan_scope_roles(clients, template_scopes, exchange_scopes, paired_roles,
                                     notes)

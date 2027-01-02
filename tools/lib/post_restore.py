@@ -11,13 +11,13 @@ rollback --restore-data`, which restores through `restore`):
    second past the current time, because Keycloak accepts a token whose `iat` equals it.
    It never moves back: a value already past `since` is left alone, and the realm sync
    never writes it.
-2. For every person, the consents of the two holders of delegations, `flow-engine` and
-   `assist-gate`, are removed when they predate `since` (`GET /users/{id}/consents`, then
-   `DELETE /users/{id}/consents/{client}`); that also ends the client's offline sessions
-   of the person, which a logout alone does not (Keycloak spike T7). A consent's age is
-   its `createdDate`/`lastUpdatedDate`; a grant without a consent (an offline token only)
-   is judged by the start of its offline sessions. A grant whose age cannot be read
-   counts as old. Consents of other clients stay.
+2. For every person, the consents of the holders of delegations (`flow-engine`,
+   `assist-gate`, `papaia-messenger-gate`) are removed when they predate `since` (`GET
+   /users/{id}/consents`, then `DELETE /users/{id}/consents/{client}`); that also ends the
+   client's offline sessions of the person, which a logout alone does not (Keycloak spike
+   T7). A consent's age is its `createdDate`/`lastUpdatedDate`; a grant without a consent
+   (an offline token only) is judged by the start of its offline sessions. A grant whose
+   age cannot be read counts as old. Consents of other clients stay.
 
 `since` is the time the restore began. A second run with the same `since` finds nothing to
 do and writes nothing; a delegation granted after the restore survives it. Without
@@ -45,7 +45,8 @@ from pathlib import Path
 from . import keycloak_role_sync as kcs
 from . import realm_sync as rs
 
-HOLDERS = ("flow-engine", "assist-gate")
+# The clients that hold delegations, in the order of the realm sync.
+HOLDERS = tuple(client for _, client in rs.HOLDERS.values())
 WRITER = "papaia-ctl/post-restore"
 PAGE = 100
 # Ten thousand pages: a realm larger than that is not what this step was measured for,
@@ -253,7 +254,7 @@ def main(tree: dict, config_dir: Path, since_raw: str | None) -> int:
     moved = any(c.operation == "not_before" for c in changes)
     print(
         f"Post-restore complete: realm not before {'set' if moved else 'already set'}, "
-        f"{removed} consent(s) of {' and '.join(HOLDERS)} removed. Delegations from the "
+        f"{removed} consent(s) of {', '.join(HOLDERS)} removed. Delegations from the "
         "restore point are invalid; persons grant them again.",
         flush=True,
     )

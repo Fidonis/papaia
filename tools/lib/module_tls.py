@@ -3,13 +3,13 @@
 Under `kritis` every way the core points at a module service goes over TLS with a
 certificate of the platform PKI (docs/pki.md), checked against the platform CA:
 
-- the proxy forwards the interfaces of Flow and the assistant (`integration.nginx`),
-  Mein Bereich (`me-web`) and the workplace (`work-web`) with https; it checks the
-  certificate and the service name and presents its own client certificate
+- the proxy forwards the interfaces of Flow, the assistant and the messenger
+  (`integration.nginx`), Mein Bereich (`me-web`) and the workplace (`work-web`) with https;
+  it checks the certificate and the service name and presents its own client certificate
   (src/infra/nginx/pki.yaml);
 - the catalog (`platform/services.json`) gives the addresses of Flow, the assistant, the
-  workplace's module API and the connection registry as https, so Me and every other
-  module call them with TLS;
+  messenger, the workplace's module API and the connection registry as https, so Me and
+  every other module call them with TLS;
 - `me-web` listens with its server certificate (src/infra/me/pki.yaml) and checks the
   modules it calls against the platform CA (the override below); the identity provider,
   which does not trust that CA, calls Me's back-channel logout through the proxy
@@ -32,7 +32,7 @@ from pathlib import Path
 from . import security_profile
 
 # The module services this applies to: add-ons by name, core profiles by profile.
-ADDONS = frozenset({"papaia-flow", "papaia-assist"})
+ADDONS = frozenset({"papaia-flow", "papaia-assist", "papaia-messenger"})
 CORE_PROFILES = frozenset({"me", "work", "connect"})
 # Core interfaces of the proxy (label of ingress.CORE_PROXY_HOSTS -> service) that are
 # module services.

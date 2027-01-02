@@ -80,6 +80,8 @@ SIGN_IN_CLIENTS: tuple[SignInClient, ...] = (
     SignInClient("papaia-studio-gateway", "papaia-studio", "studio", None,
                  "/gw/v1/auth/backchannel-logout"),
     SignInClient("assist-api", "papaia-assist", "assistant", None, "/signin/backchannel-logout"),
+    SignInClient("papaia-messenger-ui", "papaia-messenger", "messenger", None,
+                 "/auth/backchannel-logout"),
     # Data's interface ends its session when the refresh fails (no back-channel route).
     SignInClient("papaia-data-ui", "papaia-data", "data", None, None),
 )  # fmt: skip

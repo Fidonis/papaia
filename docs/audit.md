@@ -947,8 +947,8 @@ papaia-ctl audit cert <source>
 issues a client certificate (P-256, 825 days, `clientAuth`) for one source and lists its
 fingerprint in `sources.json`; the previous certificate of that source stops working at the
 next request. Sources: `papaia-studio`, `papaia-data`, `papaia-flow`, `papaia-assist`,
-`papaia-me`, `papaia-work`, `papaia-connect`, `papaia-manager`, `papaia-lifecycle`, `papaia-egress`,
-`papaia-audit`, `litellm`, `papaia-ctl` and every `mcp-*` audience of an add-on in the
+`papaia-messenger`, `papaia-me`, `papaia-work`, `papaia-connect`, `papaia-manager`,
+`papaia-lifecycle`, `papaia-egress`, `papaia-audit`, `litellm`, `papaia-ctl` and every `mcp-*` audience of an add-on in the
 naming register (`mcp-paperless`, `mcp-qdrant`, `mcp-mssql`, ...; see below). The
 files land in `$PAPAIA_CONFIG_DIR/infra/audit/clients/<source>/` (`client.crt`,
 `client.key` with mode 0600, `ca.crt` to check the server).
@@ -1117,9 +1117,9 @@ as the empty one Docker creates as root for a missing bind mount, stops `start` 
 and names it: remove it, or run `start` as root. Docker Desktop's file sharing on macOS does
 not enforce the owner, so there nothing is said.
 
-Module add-ons. Studio, Data, Flow and the assistant deliver their rows as the sources
-`papaia-studio`, `papaia-data`, `papaia-flow` and `papaia-assist` (`audit.MODULE_SOURCES`;
-only an add-on installed under one of these names whose manifest carries the same name).
+Module add-ons. Studio, Data, Flow, the assistant and the messenger deliver their rows as
+the sources `papaia-studio`, `papaia-data`, `papaia-flow`, `papaia-assist` and
+`papaia-messenger` (`audit.MODULE_SOURCES`; only an add-on installed under one of these names whose manifest carries the same name).
 
 MCP servers of add-ons. The sources of MCP servers (`audit.AUDIENCE_SOURCES`) are named
 like the audience the MCP server serves: every audience of the naming register snapshot

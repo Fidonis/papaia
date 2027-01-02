@@ -533,7 +533,8 @@ _restore_distributed() {
     warn "that are back; this restore does not run it."
     warn "post-restore does not run in a distributed installation yet: sessions and"
     warn "delegations from the restore point stay usable until the realm's 'not before' is"
-    warn "set and the consents of flow-engine and assist-gate are removed in Keycloak."
+    warn "set and the consents of flow-engine, assist-gate and papaia-messenger-gate are"
+    warn "removed in Keycloak."
     _restore_audit_hint
     [ "$rc" -eq 0 ] || exit 3
 }
@@ -1392,8 +1393,8 @@ cmd_erasure_journal() {
 # post-restore
 # ─────────────────────────────────────────────────────────────────────────
 # papaia-ctl post-restore [--since=EPOCH]: the realm's "not before" past every token of
-# the restore point, and the consents of flow-engine and assist-gate that predate EPOCH
-# removed (lib/post_restore.py). `restore` runs it; on its own it finishes a restore whose
+# the restore point, and the consents of the holders of delegations (flow-engine,
+# assist-gate, papaia-messenger-gate) that predate EPOCH removed (lib/post_restore.py). `restore` runs it; on its own it finishes a restore whose
 # step failed. A second run with the same --since changes nothing.
 cmd_post_restore() {
     local config_dir="$DEFAULT_CONFIG_DIR" since=""

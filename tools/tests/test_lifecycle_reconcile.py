@@ -288,7 +288,9 @@ def test_a_gap_longer_than_the_event_retention_removes_every_holder_consent(stac
     Keycloak keeps events: nothing tells the two apart from an active account, so every
     consent at a holder client goes (`lifecycle_gap_revoke`)."""
     kc = stack.keycloak
-    kc.add_user(PERSON, consents=("flow-engine", "assist-gate", "librechat"))
+    kc.add_user(
+        PERSON, consents=("flow-engine", "assist-gate", "papaia-messenger-gate", "librechat")
+    )
     kc.add_user(OTHER, consents=("flow-engine",))
     _ran_once(stack)
 
@@ -304,9 +306,9 @@ def test_a_gap_longer_than_the_event_retention_removes_every_holder_consent(stac
     assert gap[0]["format"] == "papaia.audit/1"
     assert gap[0]["result"] == "allowed"
     assert gap[0]["event"] == "delegation_revoked"
-    assert gap[0]["detail"] == {"count": 3, "persons": 2, "reason": "lifecycle_gap_revoke"}
+    assert gap[0]["detail"] == {"count": 4, "persons": 2, "reason": "lifecycle_gap_revoke"}
     deletes = [r for r in rows if r["operation"] == "lifecycle.consent_delete"]
-    assert len(deletes) == 3
+    assert len(deletes) == 4
     assert {r["correlation_id"] for r in deletes} == {gap[0]["correlation_id"]}
     code, report = _health(stack)
     assert code == 0, report

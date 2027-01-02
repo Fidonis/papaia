@@ -1185,9 +1185,9 @@ tools/papaia-ctl upgrade --version=1.16.1 --accept-unlisted-images=papaia-data -
   (`addon_images_accepted`, `"command": "upgrade"`, the target version and the run's
   correlation id), only after stage 0 has passed and R0 is taken. A refused upgrade
   accepts nothing, and a rollback to R0 leaves no acceptance of the upgrade behind.
-- For a module of the suite that no bill of materials lists (Data, and an add-on under the
-  name `papaia-knowledge-map`) the option also confirms the module's files, those of
-  `--addon-path` when the run moves it. Without the confirmation the upgrade stops at stage
+- For a module of the suite that no bill of materials lists (Data, the messenger, and an
+  add-on under the name `papaia-knowledge-map`) the option also confirms the module's
+  files, those of `--addon-path` when the run moves it. Without the confirmation the upgrade stops at stage
   0 ([architecture](docs/architecture.md), "Names of the suite"). An upgrade started from
   1.15.0 does not do this yet: there you confirm after it, with `papaia-ctl addon install
   papaia-data --accept-unlisted-images` and `papaia-ctl addon start papaia-data`. Run both on
@@ -1937,8 +1937,8 @@ Keycloak, with the master admin:
    refuses every token issued before, offline (refresh) tokens included, for every client;
    every person signs in again. A value that already lies past `--since` is left alone, and
    `realm sync` never writes it, so a later sync does not revive old tokens.
-2. For every person, the consents of the two holders of delegations, `flow-engine` and
-   `assist-gate`, that predate `--since` are removed (`DELETE /users/{id}/consents/{client}`),
+2. For every person, the consents of the holders of delegations (`flow-engine`, `assist-gate`,
+   `papaia-messenger-gate`) that predate `--since` are removed (`DELETE /users/{id}/consents/{client}`),
    which also ends their offline sessions — a logout alone does not. A grant without a consent
    is judged by the start of its offline sessions; a grant whose age cannot be read is removed.
    Consents of other clients stay.

@@ -110,6 +110,19 @@ based on merged pull requests; this file mirrors the published releases.
   `requires.addon_api: [34]`. To use it, with an add-on version that declares its key, run
   `papaia-ctl pairing approve --client=mcp-paperless --audience=papaia-prefs --effects=r` (or for
   `mcp-espocrm`), then `papaia-ctl start`.
+- **The add-on `papaia-messenger` is a module of the platform.** It may declare
+  `delegation` with the purpose `messenger.start`: its client `papaia-messenger-gate` is the
+  third holder of delegations beside `flow-engine` and `assist-gate`, gets `offline_access`
+  only while the add-on declares it, and loses its consents in `post-restore`, in the gap
+  revoke of papaia-lifecycle and after a restore of Keycloak's database like the other two.
+  Its pages sign persons in with the client `papaia-messenger-ui`, which gets
+  `aud-papaia-messenger-me` as an optional scope at sign-in and exchanges no token.
+  The add-on gets the audit certificate of the source `papaia-messenger`, and under the
+  security profile `kritis` the proxy and the catalog reach it over TLS of the platform CA
+  only. Its names and its purpose come with the vendored papaia-kit 0.7.0. The names
+  `messenger` and `messenger-*` are taken from now on: an add-on from another catalog
+  cannot use them as its namespace. While no bill of materials lists the add-on,
+  `addon install --accept-unlisted-images` confirms its files, as for Data (#1085).
 
 ### Changed
 

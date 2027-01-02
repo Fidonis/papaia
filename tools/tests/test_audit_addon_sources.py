@@ -1,8 +1,8 @@
 """The audit client certificate of a module add-on (docs/audit.md, "Certificates of the
 sources").
 
-Studio, Data, Flow and the assistant deliver their audit rows as the source of their own
-name, with a certificate of the ingest CA in `infra/audit/clients/<add-on>`. The bundle
+Studio, Data, Flow, the assistant and the messenger deliver their audit rows as the source
+of their own name, with a certificate of the ingest CA in `infra/audit/clients/<add-on>`. The bundle
 mounts that folder (created when missing), and the module's init copies the files for
 its service user as root. `addon install`, `addon start` and `start` issue the
 certificate when the folder holds no usable one, before the add-on's containers start, so
@@ -52,7 +52,9 @@ def _run(config: Path, addons, profiles=()) -> audit.SourceCertificates:
 
 
 def test_the_add_on_sources_are_the_modules_and_never_a_core_source():
-    assert audit.MODULE_SOURCES == ("papaia-studio", "papaia-data", "papaia-flow", "papaia-assist")
+    assert audit.MODULE_SOURCES == (
+        "papaia-studio", "papaia-data", "papaia-flow", "papaia-assist", "papaia-messenger"
+    )
     assert audit.AUDIENCE_SOURCES == audit.register_mcp_audiences()
     assert {"mcp-paperless", "mcp-qdrant", "mcp-mssql"} <= set(audit.AUDIENCE_SOURCES)
     assert audit.ADDON_SOURCES == audit.MODULE_SOURCES + audit.AUDIENCE_SOURCES
@@ -242,6 +244,18 @@ def test_the_active_add_on_sources_are_named_by_add_on_and_manifest(tmp_path):
         {"name": "paperless", "path": str(ADDON_PAPERLESS), "active": True},
     ])
     assert cli_addon.audit_addon_sources(config, REPO) == ["papaia-flow"]
+
+
+def test_the_messenger_is_a_source_under_its_own_name_only(tmp_path):
+    config = _prepared(tmp_path)
+    own = _module(tmp_path, "papaia-messenger")
+    _deployment(config, [{"name": "papaia-messenger", "path": str(own), "active": True}])
+    assert cli_addon.audit_addon_sources(config, REPO) == ["papaia-messenger"]
+    issued = _run(config, ["papaia-messenger"]).issued
+    assert [(e.source, e.reason) for e in issued] == [("papaia-messenger", "missing")]
+
+    _deployment(config, [{"name": "messenger", "path": str(own), "active": True}])
+    assert cli_addon.audit_addon_sources(config, REPO) == []
 
 
 def test_the_start_step_issues_for_the_active_add_on_sources(tmp_path, capsys):
