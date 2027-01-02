@@ -46,6 +46,7 @@ from urllib.parse import parse_qs, quote, urlsplit
 sys.path.append(os.path.dirname(os.path.abspath(__file__)))
 
 import protocol  # noqa: E402
+import yaml  # noqa: E402
 from cryptography.exceptions import InvalidSignature  # noqa: E402
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey  # noqa: E402
 from cryptography.hazmat.primitives.serialization import load_pem_public_key  # noqa: E402
@@ -106,7 +107,20 @@ STDERR_MAX = 8 * 1024
 MAX_STREAM = 64 * 1024
 MAX_SESSION_FILES = 50
 MAX_UPLOADS = 4
+# Document operations (executor/documents.py): the request, and what a comparison takes.
+MAX_REQUEST = MIB
+TEMPLATE_ID = re.compile(r"[a-z0-9][a-z0-9_-]{0,62}")
+TEMPLATE_FORMATS = ("pdf", "docx", "xlsx")
+# The field a block of the content needs beside its type, checked here rather than with
+# conditions in the schema, which not every model backend takes.
+BLOCK_NEEDS = {
+    "heading": "text", "paragraph": "text", "bullets": "items", "numbered": "items",
+    "table": "rows", "image": "file",
+}
+COMPARED = (".pdf", ".docx", ".txt", ".md")
+MAX_TEMPLATES = 200
 QUEUE_SECONDS = 10.0
+SUMMARY_KEYS = ("added", "removed", "changed", "unchanged")
 # The highest class of a file that goes into a run with network access.
 ONLINE_MAX_CLASS = "internal"
 # Above the run's own limit: the executor's start of an interpreter and its cleanup.
@@ -160,12 +174,87 @@ _NO_ARGUMENTS: dict[str, Any] = {
     "additionalProperties": False,
     "properties": {},
 }
+_TEXT: dict[str, Any] = {"type": "string", "maxLength": 20000}
+_CELL: dict[str, Any] = {"type": ["string", "number", "boolean", "null"], "maxLength": 20000}
+_ROW: dict[str, Any] = {"type": "array", "maxItems": 50, "items": _CELL}
+_ROWS: dict[str, Any] = {"type": "array", "maxItems": 5000, "items": _ROW}
+
+
+_BLOCK: dict[str, Any] = {
+    "type": "object",
+    "additionalProperties": False,
+    "required": ["type"],
+    "properties": {
+        "type": {
+            "enum": [
+                "heading", "paragraph", "bullets", "numbered", "table", "image", "page_break",
+            ]
+        },
+        "level": {"type": "integer", "minimum": 1, "maximum": 3},
+        "text": _TEXT,
+        "items": {"type": "array", "maxItems": 500, "items": _CELL},
+        "header": _ROW,
+        "rows": _ROWS,
+        "file": {"type": "string", "minLength": 1, "maxLength": 128},
+        "width_cm": {"type": "number", "minimum": 1, "maximum": 30},
+    },
+}
+_CREATE_SCHEMA: dict[str, Any] = {
+    "type": "object",
+    "additionalProperties": False,
+    "required": ["format", "name"],
+    "properties": {
+        "format": {"enum": list(TEMPLATE_FORMATS)},
+        "name": {"type": "string", "minLength": 1, "maxLength": 100},
+        "template": {"type": "string", "pattern": "^[a-z0-9][a-z0-9_-]{0,62}$"},
+        "title": {"type": "string", "maxLength": 300},
+        "fields": {
+            "type": "object",
+            "maxProperties": 100,
+            "propertyNames": {"pattern": "^[A-Za-z0-9_.-]{1,64}$"},
+            "additionalProperties": _CELL,
+        },
+        "content": {"type": "array", "maxItems": 2000, "items": _BLOCK},
+        "sheets": {
+            "type": "array",
+            "maxItems": 20,
+            "items": {
+                "type": "object",
+                "additionalProperties": False,
+                "required": ["name", "rows"],
+                "properties": {
+                    "name": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 31,
+                        "pattern": "^[^\\[\\]:*?/\\\\]+$",
+                    },
+                    "header": _ROW,
+                    "rows": _ROWS,
+                },
+            },
+        },
+    },
+}
+_COMPARE_SCHEMA: dict[str, Any] = {
+    "type": "object",
+    "additionalProperties": False,
+    "required": ["old", "new"],
+    "properties": {
+        "old": {"type": "string", "minLength": 1, "maxLength": 128},
+        "new": {"type": "string", "minLength": 1, "maxLength": 128},
+        "language": {"enum": ["de", "en"]},
+    },
+}
 
 # Kept equal to src/ai/sandbox/exposes.yaml (tools/tests/test_sandbox_server.py).
 INPUT_SCHEMAS: dict[str, dict[str, Any]] = {
     "run_code": _RUN_SCHEMA,
     "run_code_online": _RUN_SCHEMA,
     "list_files": _NO_ARGUMENTS,
+    "list_templates": _NO_ARGUMENTS,
+    "create_document": _CREATE_SCHEMA,
+    "compare_documents": _COMPARE_SCHEMA,
     "describe_access": _NO_ARGUMENTS,
     "check_access": {
         "type": "object",
@@ -226,13 +315,39 @@ TOOLS: dict[str, Tool] = {
         "List the files of this conversation",
         "List the files of this conversation that code finds in its working directory.",
     ),
+    "list_templates": Tool(
+        Effect.READ,
+        "List the document templates",
+        "List the templates of this installation (letterhead, forms, spreadsheets) that "
+        "create_document can use.",
+    ),
+    "create_document": Tool(
+        Effect.READ,
+        "Create a PDF, Word or Excel file",
+        "Create a PDF, Word (docx) or Excel (xlsx) file for the person to download. Give "
+        "`content` (headings, paragraphs, lists, tables, images of this conversation) for "
+        "pdf and docx, `sheets` for xlsx. A `template` from list_templates applies the "
+        "installation's design; `fields` fill the {{name}} placeholders of a docx or xlsx "
+        "template.",
+    ),
+    "compare_documents": Tool(
+        Effect.READ,
+        "Compare two documents",
+        "Compare two files of this conversation (PDF, Word, plain text): which passages "
+        "were added, removed and changed. Also writes a Word file that marks the "
+        "differences. A scan without a text layer cannot be compared.",
+    ),
     "describe_access": Tool(Effect.READ, "Describe own access", "Describe own access."),
     "check_access": Tool(Effect.CHECK, "Check access", "Check access to resources."),
 }
 # Tools that act on the files of a session and so need one.
-SESSION_TOOLS = frozenset({"run_code", "run_code_online", "list_files"})
+SESSION_TOOLS = frozenset(
+    {"run_code", "run_code_online", "list_files", "create_document", "compare_documents"}
+)
 # Tools that start a run and are limited and audited as one.
-RUN_TOOLS = frozenset({"run_code", "run_code_online"})
+RUN_TOOLS = frozenset(
+    {"run_code", "run_code_online", "create_document", "compare_documents"}
+)
 VALIDATORS = {name: Draft202012Validator(schema) for name, schema in INPUT_SCHEMAS.items()}
 
 
@@ -299,6 +414,7 @@ class Settings:
     max_file: int
     session_bytes: int
     calls_per_minute: int
+    templates: Path
 
     @classmethod
     def from_env(cls, env: Mapping[str, str]) -> Settings:
@@ -367,6 +483,7 @@ class Settings:
             max_file=max_file * MIB,
             session_bytes=session * MIB,
             calls_per_minute=number("SANDBOX_CALLS_PER_MINUTE", 30, 10000),
+            templates=Path(text("SANDBOX_TEMPLATES_DIR", "/etc/papaia-sandbox/templates")),
         )
 
 
@@ -445,6 +562,84 @@ class StoredFile:
             "data_class": self.data_class,
             "created_at": self.created_at,
         }
+
+
+class Templates:
+    """The templates the operator put into the installation: `<id>.pdf|docx|xlsx` in one
+    folder, with an optional `<id>.yaml` beside it (title, description, margins_mm of a PDF
+    letterhead). Read when asked for; no tool changes them."""
+
+    def __init__(self, folder: Path, max_file: int) -> None:
+        self._folder = folder
+        self._max_file = max_file
+
+    def _about(self, ident: str) -> dict[str, Any]:
+        try:
+            raw = (self._folder / f"{ident}.yaml").read_bytes()[:64 * 1024]
+            found = yaml.safe_load(raw.decode("utf-8"))
+        except FileNotFoundError:
+            return {}  # a template needs no settings
+        except Exception:
+            # PyYAML raises more than its own errors: ValueError for a date that does not
+            # exist, KeyError for a wrong tag. Any of them means the template has no settings.
+            _log.warning("the settings of the template %s cannot be read", ident)
+            return {}
+        return found if isinstance(found, dict) else {}
+
+    def _path(self, ident: str, kind: str) -> Path | None:
+        if not TEMPLATE_ID.fullmatch(ident) or kind not in TEMPLATE_FORMATS:
+            return None
+        path = self._folder / f"{ident}.{kind}"
+        try:
+            usable = path.is_file() and path.stat().st_size <= self._max_file
+        except OSError:
+            return None
+        return path if usable else None
+
+    def list(self) -> list[dict[str, str]]:
+        try:
+            names = sorted(os.listdir(self._folder))
+        except OSError as error:
+            _log.warning("the templates cannot be listed: %s", type(error).__name__)
+            return []
+        found = []
+        for name in names:
+            ident, _, kind = name.rpartition(".")
+            path = self._path(ident, kind)
+            if path is None:
+                continue
+            if not os.access(path, os.R_OK):
+                _log.warning("the template %s is not readable for the server", name)
+                continue
+            about = self._about(ident)
+            found.append(
+                {
+                    "id": ident,
+                    "format": kind,
+                    "title": str(about.get("title") or ident)[:200],
+                    "description": str(about.get("description") or "")[:500],
+                }
+            )
+        return found[:MAX_TEMPLATES]
+
+    def load(self, ident: str, kind: str) -> tuple[bytes, dict[str, float]] | None:
+        """(the file, the page margins its settings name)."""
+        path = self._path(ident, kind)
+        if path is None:
+            return None
+        try:
+            data = path.read_bytes()
+        except OSError:
+            return None
+        margins = self._about(ident).get("margins_mm")
+        kept = {
+            side: float(value)
+            for side, value in (margins.items() if isinstance(margins, dict) else ())
+            if side in ("top", "bottom", "left", "right")
+            and type(value) in (int, float)
+            and 0 <= value <= 150
+        }
+        return data, kept
 
 
 class Store:
@@ -953,6 +1148,61 @@ def check_reply(reply: Mapping[str, Any], attached: list[bytes]) -> None:
         raise protocol.ProtocolError("result refused")
 
 
+def document_answer(
+    expect: Mapping[str, Any], reply: Mapping[str, Any], output: bytes
+) -> dict[str, Any]:
+    """The answer of documents.py from the output of its run; checked like any input,
+    before anything of the run is kept."""
+    status = reply["status"]
+    if status != "finished" or reply["exit_code"] != 0:
+        reason = status if status != "finished" else "failed"
+        raise Unusable(reason, "The document could not be processed within the limits.")
+    try:
+        answer = json.loads(shown_text(output, STDOUT_MAX).strip().rsplit("\n", 1)[-1])
+    except (ValueError, RecursionError):
+        raise protocol.ProtocolError("answer refused") from None
+    if not isinstance(answer, dict):
+        raise protocol.ProtocolError("answer refused")
+    if answer.get("ok") is not True:
+        raise Unusable(str(answer.get("reason"))[:40], str(answer.get("detail"))[:300])
+    if expect["op"] == "compare":
+        summary, changes = answer.get("summary"), answer.get("changes")
+        if (
+            not isinstance(summary, dict)
+            or not all(type(summary.get(k)) is int for k in SUMMARY_KEYS)
+            or not isinstance(changes, list)
+            or not all(isinstance(c, dict) for c in changes)
+        ):
+            raise protocol.ProtocolError("answer refused")
+    return answer
+
+
+def document_payload(
+    expect: Mapping[str, Any], answer: Mapping[str, Any], run: Mapping[str, Any]
+) -> dict[str, Any]:
+    """The result of a document operation from its checked answer and from what the run
+    kept (`files`) and says about it (`notes`)."""
+    entries = {entry["name"]: entry for entry in run["files"]}
+    own = answer.get("notes")
+    notes = [str(n)[:300] for n in own[:10]] if isinstance(own, list) else []
+    # Why a file of the run was not kept stands in the notes of the run.
+    notes += run["notes"][:10]
+    if expect["op"] == "create":
+        entry = entries.get(expect["file"])
+        if entry is None:
+            raise Unusable("failed", " ".join(["The file was not kept.", *notes])[:600])
+        return {"ok": True, "file": entry, "notes": notes}
+    report = entries.get(str(answer.get("report")))
+    return {
+        "ok": True,
+        "summary": {k: answer["summary"][k] for k in SUMMARY_KEYS},
+        "changes": answer["changes"],
+        "truncated": bool(answer.get("truncated")),
+        "notes": notes,
+        **({"report": report} if report else {}),
+    }
+
+
 @dataclass(frozen=True)
 class Caller:
     """A request the check chain admitted."""
@@ -983,6 +1233,7 @@ class App:
         self.pool = Pool(
             settings.control, settings.executors, settings.max_file, settings.session_bytes
         )
+        self.templates = Templates(settings.templates, settings.max_file)
         self._chain: CheckChain | None = None
         self._allowlist: AzpAllowList = AzpAllowList({})
         self._allowlist_stamp: object = None
@@ -1335,6 +1586,10 @@ class App:
         meta: Mapping[str, Any],
     ) -> tuple[dict[str, Any], str]:
         tool = TOOLS[name]
+        if name == "list_templates":
+            if not self.record(caller, name, tool.effect, "allowed"):
+                raise ToolError("PK-UPSTREAM-001")
+            return {"templates": self.templates.list()}, "internal"
         files, data_class = self.files_of(caller, name, session, meta)
         if name == "list_files":
             if not self.record(caller, name, tool.effect, "allowed"):
@@ -1361,30 +1616,133 @@ class App:
         if not self.audit.writable():
             raise ToolError("PK-UPSTREAM-001")
         limit = self.settings.timeout_seconds
-        seconds = min(arguments.get("timeout_seconds", limit), limit)
+        document: dict[str, Any] = {}
+        if name in ("create_document", "compare_documents"):
+            try:
+                document, request, files, extra = (
+                    self.creation(arguments, files)
+                    if name == "create_document"
+                    else self.comparison(arguments, files)
+                )
+            except Unusable:
+                self.record(caller, name, tool.effect, "denied", "PK-INPUT-001")
+                raise
+            seconds, mode = limit, "document"
+            blobs = [request, *(f.data for f in files), *extra.values()]
+        else:
+            seconds = min(arguments.get("timeout_seconds", limit), limit)
+            mode, extra = "code", {}
+            blobs = [arguments["code"].encode("utf-8", "replace"), *(f.data for f in files)]
         header = {
             "type": "job",
             "id": caller.cid,
-            "mode": "code",
+            "mode": mode,
             "seconds": seconds,
             "network": online,
             "files": [f.name for f in files],
+            **({"extra": list(extra)} if extra else {}),
         }
-        blobs = [arguments["code"].encode("utf-8", "replace"), *(f.data for f in files)]
         try:
             with self.places.held(caller.principal.sub, QUEUE_SECONDS):
                 reply, attached = self.pool.run(header, blobs, seconds)
                 check_reply(reply, attached)
+                answer: dict[str, Any] = {}
+                failure: Unusable | None = None
+                if document:
+                    try:
+                        answer = document_answer(document, reply, attached[0])
+                    except Unusable as unusable:
+                        # The run happened; what it was given could not be processed.
+                        failure = unusable
                 # The row first: a run that cannot be recorded leaves the session as it was.
                 if not self.record(caller, name, tool.effect, "allowed"):
                     raise ToolError("PK-UPSTREAM-001")
+                if failure:
+                    raise failure
                 payload = self.result(reply, attached, caller, session, data_class)
+                if document:
+                    payload = document_payload(document, answer, payload)
         except Busy:
             raise refuse("PK-RATE-001", 5) from None
         except (NoExecutor, protocol.ProtocolError):
             self.record(caller, name, tool.effect, "error", "PK-UPSTREAM-001")
             raise ToolError("PK-UPSTREAM-001") from None
         return payload, data_class
+
+    def creation(
+        self, arguments: Mapping[str, Any], files: list[StoredFile]
+    ) -> tuple[dict[str, Any], bytes, list[StoredFile], dict[str, bytes]]:
+        """(what to expect back, the request, the files and the template the job gets)."""
+        kind = arguments["format"]
+        output = arguments["name"]
+        if not output.lower().endswith(f".{kind}"):
+            output = f"{output}.{kind}"
+        if not protocol.valid_name(output):
+            raise Unusable("arguments", "`name` is not a usable file name.")
+        wrong = "content" if kind == "xlsx" else "sheets"
+        if wrong in arguments:
+            raise Unusable("arguments", f"`{wrong}` does not belong to a {kind} file.")
+        for number, block in enumerate(arguments.get("content", []), start=1):
+            needed = BLOCK_NEEDS.get(block["type"])
+            if needed and needed not in block:
+                raise Unusable(
+                    "arguments", f"Block {number} ({block['type']}) needs `{needed}`."
+                )
+        wanted = {
+            block["file"] for block in arguments.get("content", []) if block["type"] == "image"
+        }
+        present = [f for f in files if f.name in wanted]
+        missing = sorted(wanted - {f.name for f in present})
+        if missing:
+            raise Unusable(
+                "missing_file",
+                "An image is not a file of this conversation.",
+                missing=missing[:20],
+            )
+        request = {
+            key: arguments[key]
+            for key in ("format", "title", "fields", "content", "sheets")
+            if key in arguments
+        }
+        request.update(op="create", name=output)
+        extra: dict[str, bytes] = {}
+        if "template" in arguments:
+            found = self.templates.load(arguments["template"], kind)
+            if found is None:
+                raise Unusable(
+                    "unknown_template", f"There is no {kind} template of that name."
+                )
+            data, margins = found
+            extra[f"template.{kind}"] = data
+            request.update(template=f"template.{kind}", margins_mm=margins)
+        expect = {"op": "create", "file": output}
+        return expect, _request_bytes(request), present, extra
+
+    def comparison(
+        self, arguments: Mapping[str, Any], files: list[StoredFile]
+    ) -> tuple[dict[str, Any], bytes, list[StoredFile], dict[str, bytes]]:
+        chosen = []
+        for side in ("old", "new"):
+            wanted = arguments[side]
+            found = next(
+                (f for f in files if wanted in (f.file_id, f.name)), None
+            )
+            if found is None:
+                raise Unusable(
+                    "missing_file", "A document is not a file of this conversation.",
+                    missing=[wanted],
+                )
+            if not found.name.lower().endswith(COMPARED):
+                raise Unusable("format", "Only PDF, Word and plain text files are compared.")
+            chosen.append(found)
+        request = {
+            "op": "compare",
+            "old": chosen[0].name,
+            "new": chosen[1].name,
+            "language": arguments.get("language", "de"),
+        }
+        unique = list({f.name: f for f in chosen}.values())
+        return {"op": "compare"}, _request_bytes(request), unique, {}
 
     def result(
         self,
@@ -1403,7 +1761,12 @@ class App:
         for filename, data in zip(names, attached[2:], strict=True):
             stored = self.store.put(caller.principal.sub, session, filename, data, data_class)
             if stored is None:
-                notes.append(f"file {ascii(filename)} was not kept: the session is full")
+                why = (
+                    "it is too large"
+                    if len(data) > self.settings.max_file
+                    else "the session is full, delete files that are no longer needed"
+                )
+                notes.append(f"file {ascii(filename)} was not kept: {why}")
                 continue
             entries.append(stored.entry())
         return {
@@ -1444,6 +1807,13 @@ class App:
         if age is not None:
             body["revocations_age_seconds"] = int(age)
         return (200 if healthy else 503), body
+
+
+def _request_bytes(request: Mapping[str, Any]) -> bytes:
+    raw = json.dumps(request, ensure_ascii=False).encode("utf-8", "replace")
+    if len(raw) > MAX_REQUEST:
+        raise Unusable("too_large", "The request holds more content than one document takes.")
+    return raw
 
 
 def _correlation_id(headers: Mapping[str, str]) -> str:

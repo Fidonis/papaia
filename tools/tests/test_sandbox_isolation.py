@@ -99,18 +99,21 @@ class Sandbox:
         files: dict[str, bytes] | None = None,
         seconds: float = 30,
         network: bool = False,
+        *,
+        mode: str = "code",
+        extra: dict[str, bytes] | None = None,
     ) -> dict:
-        files = files or {}
+        files, extra = files or {}, extra or {}
+        blobs = (code.encode(), *files.values(), *extra.values())
         job = {
             "type": "job",
             "id": "test",
-            "mode": "code",
+            "mode": mode,
             "seconds": seconds,
             "network": network,
             "files": list(files),
-            "blobs": [
-                base64.b64encode(blob).decode() for blob in (code.encode(), *files.values())
-            ],
+            **({"extra": list(extra)} if extra else {}),
+            "blobs": [base64.b64encode(blob).decode() for blob in blobs],
         }
         self.driver.stdin.write(json.dumps(job) + "\n")
         self.driver.stdin.flush()
@@ -131,6 +134,12 @@ class Sandbox:
             result["stderr"] or result
         )
         return result["stdout"]
+
+    def document(self, request: dict, **options: object) -> dict:
+        """One document operation; its answer and the files it wrote."""
+        result = self.run(json.dumps(request), mode="document", seconds=60, **options)
+        assert result["status"] == "finished" and result["exit_code"] == 0, result
+        return {**json.loads(result["stdout"].strip().rsplit("\n", 1)[-1]), "out": result["files"]}
 
     def restarts(self) -> int:
         return int(docker("inspect", "-f", "{{.RestartCount}}", self.executor))
@@ -563,3 +572,51 @@ def test_the_executor_refuses_an_unsafe_container(flags: tuple[str, ...], messag
         timeout=60,
     )
     assert done.returncode == 2 and message in done.stderr, done.stderr
+
+
+PARAGRAPHS = [
+    {"type": "paragraph", "text": "Der Vertrag läuft zwölf Monate."},
+    {"type": "paragraph", "text": "Die Vergütung beträgt 1.000 Euro im Monat."},
+]
+
+
+def test_documents_are_made_and_compared_under_the_lockdown(sandbox: Sandbox) -> None:
+    files = {}
+    for kind in ("docx", "pdf"):
+        made = sandbox.document(
+            {"op": "create", "format": kind, "name": f"a.{kind}", "content": PARAGRAPHS}
+        )
+        assert made["ok"] is True, made
+        files[f"a.{kind}"] = made["out"][f"a.{kind}"]
+    compared = sandbox.document(
+        {"op": "compare", "old": "a.docx", "new": "a.pdf"}, files=files
+    )
+    assert compared["ok"] is True and compared["changes"] == [], compared
+    [report] = compared["out"].values()
+    assert report[:2] == b"PK"
+
+
+def test_a_template_reaches_the_program_and_not_the_next_run(sandbox: Sandbox) -> None:
+    letterhead = sandbox.document(
+        {"op": "create", "format": "pdf", "name": "l.pdf", "title": "Briefkopf"}
+    )["out"]["l.pdf"]
+    made = sandbox.document(
+        {"op": "create", "format": "pdf", "name": "b.pdf", "template": "template.pdf",
+         "content": PARAGRAPHS},
+        extra={"template.pdf": letterhead},
+    )
+    assert made["ok"] is True, made
+    text = sandbox.output(
+        "import pypdf; print(pypdf.PdfReader('b.pdf').pages[0].extract_text())",
+        files={"b.pdf": made["out"]["b.pdf"]},
+    )
+    assert "Briefkopf" in text and "Vertrag" in text
+    assert sandbox.output("import os; print(os.listdir('/tmp'))").strip() in ("[]", "['mpl']")
+
+
+def test_a_workbook_is_made_under_the_lockdown(sandbox: Sandbox) -> None:
+    made = sandbox.document(
+        {"op": "create", "format": "xlsx", "name": "a.xlsx",
+         "sheets": [{"name": "Werte", "header": ["n"], "rows": [[1], [2]]}]}
+    )
+    assert made["ok"] is True and made["out"]["a.xlsx"][:2] == b"PK", made

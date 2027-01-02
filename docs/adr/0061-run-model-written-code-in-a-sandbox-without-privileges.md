@@ -106,9 +106,13 @@ records each connection. Without the list there is no relay and no route.
 
 ### Documents
 
-Templates are files the operator puts under the configuration directory; no tool changes
-them. Building a document and comparing two documents run as programs of the image inside the
-executor, under the same limits as any run, because the files they read are untrusted.
+Templates are files the operator puts under the configuration directory, mounted read-only
+into the gateway; no tool changes them. Building a document and comparing two documents run as
+programs of the image inside the executor, under the same limits as any run and never with a
+network, because the files they read are untrusted. PDF and Excel files are written with
+`reportlab`, `pypdf` and `openpyxl`; Word files are read and written with the standard library,
+because the wheels of the usual library for them link an LGPL one. A comparison looks at the
+text only: paragraphs, or sentences where a PDF is involved.
 
 ## What the isolation protects against, and what it does not
 

@@ -7,6 +7,7 @@ the built image: tests/test_sandbox_isolation.py.
 from __future__ import annotations
 
 import json
+import os
 from pathlib import Path
 
 import pytest
@@ -265,3 +266,18 @@ def test_the_firewall_list_names_the_released_hosts_only_while_they_apply(
     found = [r for r in comm_matrix.routes(config, REPO) if r["id"] == "K-38"]
     assert [(r["to_address"], r["ports"]) for r in found] == expected
     assert all(r["from_network"] == "papaia-papaia-sandbox-egress" for r in found)
+
+
+def test_the_templates_folder_is_made_readable_for_the_server(tmp_path):
+    config = tmp_path / "config"
+    config.mkdir()
+    (config / ".env").write_text("COMPOSE_PROFILES=sandbox\n", "utf-8")
+    old = os.umask(0o077)
+    try:
+        sandbox_profile.generate_override(config)
+    finally:
+        os.umask(old)
+    for folder in (config / "sandbox", config / "sandbox" / "templates"):
+        assert folder.is_dir()
+        if os.name != "nt":
+            assert folder.stat().st_mode & 0o755 == 0o755

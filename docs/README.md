@@ -10,7 +10,7 @@ Welcome to the papAIa documentation.
 - [Troubleshooting](./troubleshooting.md) — common issues and fixes
 - [Web search](./web-search.md) — web search for the chat and for persons of the workplace:
   profiles, pairing, tools, audit and limits
-- [Code sandbox](./sandbox.md) — code execution for the workplace: pairing, tools, files,
+- [Code sandbox](./sandbox.md) — code execution, documents and comparison for the workplace: pairing, tools, files,
   network, limits and what the isolation protects against
 - [Running on several machines](./distributed.md) — the operator guide of a distributed
   installation

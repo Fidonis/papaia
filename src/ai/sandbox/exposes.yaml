@@ -7,17 +7,18 @@
 # `address.service` names the service of this directory's docker-compose.yml.
 #
 # The operations are the tools the server reports (gateway/gateway.py); a test keeps the two
-# alike. `run_code` and `list_files` are `read`: they change nothing but the person's own
-# temporary files, and the code has no network. `run_code_online` is `write`: what the code
-# reads can leave the installation, so the person confirms each call, and no file above
-# `internal` goes into it. The file endpoints (/files) belong to the same entry.
+# alike. All but `run_code_online` are `read`: they change nothing but the person's own
+# temporary files, and neither the code nor the document programs have a network.
+# `run_code_online` is `write`: what the code reads can leave the installation, so the person
+# confirms each call, and no file above `internal` goes into it. The file endpoints (/files)
+# belong to the same entry.
 exposes:
   - id: sandbox.code
     kind: mcp
     title: {de: "Code ausführen", en: "Run code"}
     description:
-      de: "Python-Code für Berechnungen und Auswertungen in einer abgeschotteten Umgebung ausführen, mit den Dateien des Gesprächs. Der Code hat ohne Freigabe des Betreibers kein Netz und keinen Zugriff auf andere Dienste. Jede Ausführung wird der Person im Protokoll zugeordnet, ohne den Code und die Dateien."
-      en: "Run Python code for calculations and analyses in an isolated environment, with the files of the conversation. Without the operator's release the code has no network and no access to other services. The audit assigns every run to the person, without the code and the files."
+      de: "Python-Code in einer abgeschotteten Umgebung ausführen, PDF-, Word- und Excel-Dateien erstellen (auch nach Vorlagen) und Dokumente vergleichen. Ohne Freigabe des Betreibers kein Netz. Das Protokoll ordnet jeden Aufruf der Person zu, ohne Code und Dateien."
+      en: "Run Python code in an isolated environment, create PDF, Word and Excel files (also from templates) and compare documents. No network without the operator's release. The audit assigns every call to the person, without code and files."
     address: {service: mcp-sandbox, port: 8443, scheme: https, path: /mcp}
     audience: mcp-sandbox
     identity: [person]
@@ -69,6 +70,110 @@ exposes:
           type: object
           additionalProperties: false
           properties: {}
+        output_schema: {type: object}
+        data_class_max: professional_secret
+        rights_check: server
+      - name: list_templates
+        version: 1
+        title: {de: "Dokumentvorlagen auflisten", en: "List the document templates"}
+        via: tools
+        effect: read
+        retry: safe
+        input_schema:
+          type: object
+          additionalProperties: false
+          properties: {}
+        output_schema: {type: object}
+        data_class_max: professional_secret
+        rights_check: server
+      - name: create_document
+        version: 1
+        title: {de: "PDF-, Word- oder Excel-Datei erstellen", en: "Create a PDF, Word or Excel file"}
+        via: tools
+        effect: read
+        retry: safe
+        timeout: 150s
+        input_schema:
+          type: object
+          additionalProperties: false
+          required: [format, name]
+          properties:
+            format: {enum: [pdf, docx, xlsx]}
+            name: {type: string, minLength: 1, maxLength: 100}
+            template: {type: string, pattern: '^[a-z0-9][a-z0-9_-]{0,62}$'}
+            title: {type: string, maxLength: 300}
+            fields:
+              type: object
+              maxProperties: 100
+              propertyNames: {pattern: '^[A-Za-z0-9_.-]{1,64}$'}
+              additionalProperties: {type: [string, number, boolean, 'null'], maxLength: 20000}
+            content:
+              type: array
+              maxItems: 2000
+              items:
+                type: object
+                additionalProperties: false
+                required: [type]
+                properties:
+                  type:
+                    enum: [heading, paragraph, bullets, numbered, table, image, page_break]
+                  level: {type: integer, minimum: 1, maximum: 3}
+                  text: {type: string, maxLength: 20000}
+                  items:
+                    type: array
+                    maxItems: 500
+                    items: {type: [string, number, boolean, 'null'], maxLength: 20000}
+                  header:
+                    type: array
+                    maxItems: 50
+                    items: {type: [string, number, boolean, 'null'], maxLength: 20000}
+                  rows:
+                    type: array
+                    maxItems: 5000
+                    items:
+                      type: array
+                      maxItems: 50
+                      items: {type: [string, number, boolean, 'null'], maxLength: 20000}
+                  file: {type: string, minLength: 1, maxLength: 128}
+                  width_cm: {type: number, minimum: 1, maximum: 30}
+            sheets:
+              type: array
+              maxItems: 20
+              items:
+                type: object
+                additionalProperties: false
+                required: [name, rows]
+                properties:
+                  name: {type: string, minLength: 1, maxLength: 31, pattern: '^[^\[\]:*?/\\]+$'}
+                  header:
+                    type: array
+                    maxItems: 50
+                    items: {type: [string, number, boolean, 'null'], maxLength: 20000}
+                  rows:
+                    type: array
+                    maxItems: 5000
+                    items:
+                      type: array
+                      maxItems: 50
+                      items: {type: [string, number, boolean, 'null'], maxLength: 20000}
+        output_schema: {type: object}
+        data_class_max: professional_secret
+        rights_check: server
+      - name: compare_documents
+        version: 1
+        title: {de: "Zwei Dokumente vergleichen", en: "Compare two documents"}
+        via: tools
+        effect: read
+        retry: safe
+        timeout: 150s
+        input_schema:
+          type: object
+          additionalProperties: false
+          required: [old, new]
+          properties:
+            old: {type: string, minLength: 1, maxLength: 128}
+            new: {type: string, minLength: 1, maxLength: 128}
+            language: {enum: [de, en]}
         output_schema: {type: object}
         data_class_max: professional_secret
         rights_check: server

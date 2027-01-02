@@ -1066,6 +1066,14 @@ erzeugte Dateien herunter. Einzelheiten, Grenzen und Werkzeuge:
   `papaia-egress`. Die Freigabe braucht dafür die Wirkungen `rwx`.
 - **Dateien** liegen nur im Arbeitsspeicher, je Person und Gespräch getrennt, und
   verschwinden nach vier Stunden ohne Nutzung oder bei einem Neustart.
+- **Dokumente:** der Server erstellt außerdem PDF-, Word- und Excel-Dateien und vergleicht zwei
+  Dokumente (PDF, Word, Text). Ein Scan ohne Textebene lässt sich nicht vergleichen; Kopf- und
+  Fußzeilen einer Word-Datei werden nicht verglichen.
+- **Dokumentvorlagen der Installation** legt der Betreiber als `<id>.docx`, `<id>.xlsx` oder
+  `<id>.pdf` (Briefpapier) unter `$PAPAIA_CONFIG_DIR/sandbox/templates/` ab, für alle lesbar;
+  eine `<id>.yaml` daneben nennt Titel und Beschreibung. Jede Person mit diesem Server kann
+  jede Vorlage nutzen. Platzhalter und Grenzen: [docs/sandbox.md](../../sandbox.md). Die
+  „Vorlagen für den Arbeitsplatz" unten sind etwas anderes (Assistenten).
 - **Größe:** je Ausführungscontainer bis zu `SANDBOX_MEMORY_MB` (1024) Arbeitsspeicher, in der
   Vorgabe zwei Container (`SANDBOX_EXECUTORS`); das Image belegt rund 500 MB.
 

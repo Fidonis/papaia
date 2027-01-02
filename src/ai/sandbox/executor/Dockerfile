@@ -101,7 +101,9 @@ COPY --from=python:3.12.16-slim-trixie@sha256:5e2bdb1b0d542d5039cffb8181c6593009
 
 # The packages keep their license files in their *.dist-info folders.
 COPY --from=wheels /opt/wheels/ /usr/local/lib/python3.12/site-packages/
-COPY src/ai/sandbox/protocol.py src/ai/sandbox/executor/executor.py src/ai/sandbox/executor/runner.py src/ai/sandbox/executor/lockdown.py /opt/papaia-sandbox/
+COPY src/ai/sandbox/protocol.py src/ai/sandbox/executor/executor.py src/ai/sandbox/executor/runner.py \
+    src/ai/sandbox/executor/lockdown.py src/ai/sandbox/executor/documents.py \
+    src/ai/sandbox/executor/compare.py src/ai/sandbox/executor/ooxml.py /opt/papaia-sandbox/
 
 ENV PYTHONDONTWRITEBYTECODE=1
 USER 65532:65532

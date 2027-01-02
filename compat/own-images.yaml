@@ -174,6 +174,9 @@ images:
       - src/ai/sandbox/executor/executor.py
       - src/ai/sandbox/executor/runner.py
       - src/ai/sandbox/executor/lockdown.py
+      - src/ai/sandbox/executor/documents.py
+      - src/ai/sandbox/executor/compare.py
+      - src/ai/sandbox/executor/ooxml.py
       - src/ai/sandbox/protocol.py
       - src/ai/sandbox/executor/THIRD_PARTY_LICENSES.md
     services: [papaia-sandbox-executor]

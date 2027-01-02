@@ -25,7 +25,7 @@ x-papaia-logging: &papaia-logging
 services:
   mcp-sandbox:
     logging: *papaia-logging
-    image: ghcr.io/fidonis/papaia-sandbox:1.16.1@sha256:77d6464e1616b90498e4ad35436fb9d35126939896f6d9daef4b5b520388ae79
+    image: ghcr.io/fidonis/papaia-sandbox:1.16.1@sha256:49cd636207365f7b0766392f3ad49e190a3089c98691eddb1a03313f05ba9619
     restart: unless-stopped
     environment:
       # The token check: issuer exact, signing keys at the identity provider's internal
@@ -80,6 +80,14 @@ services:
         read_only: true
         bind:
           create_host_path: false
+      # The document templates of this installation (docs/sandbox.md), read only. `render`
+      # makes the folder; Compose must not.
+      - type: bind
+        source: ${PAPAIA_CONFIG_DIR}/sandbox/templates
+        target: /etc/papaia-sandbox/templates
+        read_only: true
+        bind:
+          create_host_path: false
       # The audit outbox: nothing else is stored.
       - papaia-sandbox-audit:/var/lib/papaia-sandbox
       # The socket the executors connect to.
@@ -112,7 +120,7 @@ services:
 
   papaia-sandbox-executor:
     logging: *papaia-logging
-    image: ghcr.io/fidonis/papaia-sandbox-executor:1.16.1@sha256:0c8292488187cc29c3ccabc6cdc35722d25c19480338f47020c1fc9e506b2a16
+    image: ghcr.io/fidonis/papaia-sandbox-executor:1.16.1@sha256:3f845f30ab356334a528b8ec8178ebcc2bb14335abc3dc1e6931ea5bb8d4fb20
     restart: unless-stopped
     # No interface but loopback, whatever the operator sets: run_code_online goes through
     # the gateway's socket to papaia-egress.

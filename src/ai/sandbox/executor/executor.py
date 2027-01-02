@@ -49,6 +49,8 @@ STDERR_MAX = 8 * 1024
 MAX_FILES_OUT = 20
 PROXY_PORT = 3128
 MAX_CODE = 512 * 1024
+# The request of a document operation (documents.py).
+MAX_REQUEST = MIB
 # What the memory of the container holds besides a full work folder: /tmp and /dev/shm
 # (64 MB each), the supervisor and an interpreter.
 MEMORY_BESIDES_DISK_MB = 256
@@ -508,25 +510,34 @@ class Executor:
     def handle(
         self, header: Mapping[str, Any], blobs: list[bytes]
     ) -> tuple[dict[str, Any], list[bytes]]:
-        """One job: `blobs` is the request and then the files named in `files`."""
+        """One job: `blobs` is the request, the files named in `files` and, for a document,
+        the template named in `extra`."""
         settings = self.settings
         names = header.get("files")
         mode = header.get("mode")
         seconds = header.get("seconds")
+        extras = header.get("extra", [])
         if (
             header.get("type") != "job"
-            or mode != "code"
+            or mode not in ("code", "document")
             or not isinstance(names, list)
-            or len(blobs) != len(names) + 1
-            or len(blobs[0]) > MAX_CODE
+            or not isinstance(extras, list)
+            or len(extras) > (1 if mode == "document" else 0)
+            or len(blobs) != 1 + len(names) + len(extras)
+            or len(blobs[0]) > (MAX_CODE if mode == "code" else MAX_REQUEST)
             or type(seconds) not in (int, float)
             or not 0 < seconds <= settings.timeout_max
         ):
             raise protocol.ProtocolError("job refused")
-        network = header.get("network") is True
+        # The programs of the image never get a network.
+        network = header.get("network") is True and mode == "code"
         empty(settings.writable, settings.work)
         try:
-            before = place(settings.work, list(zip(names, blobs[1:], strict=True)))
+            before = place(settings.work, list(zip(names, blobs[1 : 1 + len(names)], strict=True)))
+            if extras:
+                inputs = settings.tmp / "input"
+                inputs.mkdir(mode=0o700)
+                place(inputs, list(zip(extras, blobs[1 + len(names) :], strict=True)))
             if network:
                 self.relay.start()
             outcome = execute(settings, mode, blobs[0], float(seconds), network)
@@ -564,7 +575,9 @@ class Executor:
                     _log.info("connected to the gateway")
                     while True:
                         header, blobs = protocol.receive_message(
-                            sock, self.settings.max_file, self.settings.max_total + MAX_CODE
+                            sock,
+                            self.settings.max_file,
+                            self.settings.max_total + self.settings.max_file + MAX_REQUEST,
                         )
                         reply, attached = self.handle(header, blobs)
                         _log.info(
