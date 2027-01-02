@@ -39,6 +39,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import os
 import sys
 from dataclasses import dataclass, replace
 from pathlib import Path
@@ -767,6 +768,22 @@ def cmd_approve(args: argparse.Namespace) -> int:
     return 0
 
 
+def _drop_registry_client(config_dir: Path, account: str) -> None:
+    """A revoked client leaves the registry's override from the grants alone, so that the
+    revocation does not wait for a plan that cannot always be built; `start` recreates the
+    registry from it. Not as root: the override belongs to the account that ran setup, and
+    its next `start` writes it."""
+    from . import me_connect
+
+    if os.geteuid() == 0:
+        print(f"{account} stays in the registry's list of service clients until the next "
+              "'papaia-ctl start' of the account that ran setup writes it again.")
+        return
+    if me_connect.drop_client(config_dir, account):
+        print(f"{account} is taken out of the registry's list of service clients; "
+              "'papaia-ctl start' recreates the registry without it.")
+
+
 def cmd_revoke(args: argparse.Namespace) -> int:
     config_dir = Path(args.config_dir)
     try:
@@ -775,6 +792,8 @@ def cmd_revoke(args: argparse.Namespace) -> int:
     except (pa.PairingError, rs.RealmSyncError) as exc:
         return _fail(exc)
     print(f"revoked: {args.account} -> {args.audience}; the next realm sync removes it.")
+    if args.audience == REGISTRY_AUDIENCE:
+        _drop_registry_client(config_dir, args.account)
     pa.refresh_catalog(config_dir, Path(args.repo_root))
     return 0
 

@@ -41,7 +41,9 @@ based on merged pull requests; this file mirrors the published releases.
   `upgrade` and `rollback` show the request with the names and record it when they are
   confirmed, where they refused every foreign audience before. The way back of a failed
   upgrade takes back only the rows the upgrade wrote, as it wrote them, and an interrupted
-  step puts back the names and the grants. Without a grant nothing changes
+  step puts back the names and the grants. Where the installation cannot be planned, the connection registry's override
+  is kept and reported instead of being written without any client, and `service-grant
+  revoke` takes the revoked client out of it. Without a grant nothing changes
   (`docs/architecture.md`, "Service grants").
 - **Exact egress hosts set by the operator** (add-on contract generation 33). An add-on that
   declares a frame under `networks.egress.operator_hosts` (`*.example.org`) gets the exact hosts

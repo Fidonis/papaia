@@ -50,6 +50,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import sys
 from pathlib import Path
 
 import yaml
@@ -182,7 +183,13 @@ def template_pairs(root: dict[str, str]) -> frozenset[tuple[str, str]]:
     return frozenset({(MANAGER_CLIENT, AUDIENCE)})
 
 
-def granted_clients(config_dir: Path, repo_root: Path | None) -> list[str]:
+class PlanError(Exception):
+    """The installation cannot be planned now: what the service grants assign is not known."""
+
+
+def granted_clients(
+    config_dir: Path, repo_root: Path | None, *, strict: bool = False
+) -> list[str]:
     """`account=service` for each service account whose grant of the registry's audience the
     realm sync assigns (`plan.service_grants`, ADR 0060): the registry takes exactly the
     accounts that hold the scope and are on the allow lists. A grant that is waiting, revoked
@@ -194,7 +201,9 @@ def granted_clients(config_dir: Path, repo_root: Path | None) -> list[str]:
     name (the owner of its row in the installation register), a registered account of the
     platform for its owner without the prefix `papaia-` (`svc-rag-ingest`, owner
     `papaia-rag`, is the service `rag`). An account with no such service is left out. Nothing
-    that cannot be planned grants anything."""
+    that cannot be planned grants anything; with `strict` an installation that cannot be
+    planned raises `PlanError` instead of answering "no client", so that a caller never takes
+    a fault for "nobody is granted"."""
     if repo_root is None:
         return []
     from . import envtree
@@ -206,7 +215,9 @@ def granted_clients(config_dir: Path, repo_root: Path | None) -> list[str]:
         tree = envtree.load_config_dir_tree(config_dir, repo_root)
         plan, _ = rs.installation_plan(tree, config_dir, repo_root, person_policies=False)
         register = rs.reading_register(config_dir)
-    except (rs.RealmSyncError, OSError, ValueError):
+    except (rs.RealmSyncError, OSError, ValueError) as exc:
+        if strict:
+            raise PlanError(str(exc)) from None
         return []
     items = []
     for account in sorted(plan.service_grants.get(AUDIENCE, {})):
@@ -287,27 +298,11 @@ def _render(doc: dict) -> bytes:
     return common.with_generated_marker(body).encode()
 
 
-def generate_override(config_dir: Path, repo_root: Path | None = None) -> Path | None:
-    """Write, replace or remove the override; returns its path while it exists. With
-    `repo_root` the service grants of the registry's audience are added (`granted_clients`)."""
+def _replace_override(config_dir: Path, path: Path, target: bytes | None, change) -> None:
+    """Replace the override atomically (written next to it, then renamed) or remove it, with
+    one audit row of the change, also where it fails."""
     from . import realm_sync as rs  # the realm sync imports the render path
 
-    root = common.parse_env_file(config_dir / ".env")
-    connect_env = common.parse_env_file(config_dir / "infra" / "connect" / ".env")
-    doc = override(root, connect_env, granted=granted_clients(config_dir, repo_root))
-    path = config_dir / "overrides" / OVERRIDE
-    target = _render(doc) if doc is not None else None
-    try:
-        current = path.read_bytes() if path.is_file() else None
-    except OSError:
-        current = b""
-    if current == target:
-        return path if target is not None else None
-    if target is None:
-        change = rs.Change("file", OVERRIDE_REF, "override removed", "override.delete",
-                           effect="delete")  # fmt: skip
-    else:
-        change = rs.Change("file", OVERRIDE_REF, "override written", "override.write")
     with rs.AuditLog(rs.audit_path(config_dir), rs.new_correlation_id(), writer=WRITER) as audit:
         try:
             if target is None:
@@ -326,4 +321,72 @@ def generate_override(config_dir: Path, repo_root: Path | None = None) -> Path |
             audit.write(change, "error", "io", host=True)
             raise
         audit.write(change, "allowed", host=True)
+
+
+def drop_client(config_dir: Path, account: str) -> bool:
+    """Take one account's client out of the override on disk, from the file alone: a revoke
+    never waits for a plan that may not be buildable. True when the override changed. The
+    running registry is recreated from it by the command that brings it up (`start`)."""
+    from . import realm_sync as rs  # the realm sync imports the render path
+
+    path = config_dir / "overrides" / OVERRIDE
+    try:
+        doc = yaml.safe_load(path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, yaml.YAMLError):
+        return False
+    env = (((doc or {}).get("services") or {}).get(REGISTRY_SERVICE) or {}).get("environment")
+    value = env.get(SERVICE_VARIABLE) if isinstance(env, dict) else None
+    if not isinstance(value, str) or not value:
+        return False
+    items = [i for i in value.split(",") if i]
+    kept = [i for i in items if i.split("=", 1)[0] != account]
+    if kept == items:
+        return False
+    if kept:
+        env[SERVICE_VARIABLE] = ",".join(kept)
+    else:
+        env.pop(SERVICE_VARIABLE, None)
+    change = rs.Change("file", OVERRIDE_REF, "override written", "override.write")
+    try:
+        _replace_override(config_dir, path, _render(doc), change)
+    except (OSError, rs.RealmSyncError):
+        return False
+    return True
+
+
+def generate_override(config_dir: Path, repo_root: Path | None = None) -> Path | None:
+    """Write, replace or remove the override; returns its path while it exists. With
+    `repo_root` the service grants of the registry's audience are added (`granted_clients`)."""
+    from . import realm_sync as rs  # the realm sync imports the render path
+
+    root = common.parse_env_file(config_dir / ".env")
+    connect_env = common.parse_env_file(config_dir / "infra" / "connect" / ".env")
+    path = config_dir / "overrides" / OVERRIDE
+    try:
+        granted = granted_clients(config_dir, repo_root, strict=True)
+    except PlanError as exc:
+        if path.is_file():
+            # Not "nobody is granted": a registry recreated from an override without its
+            # clients would refuse every service that was let in. The override stays; a
+            # revoke still takes its client out of it (`drop_client`).
+            print(f"ERROR: the registry's service clients cannot be planned ({exc}); its "
+                  "override is left as it was, so it may still list a client whose grant was "
+                  "revoked by an earlier command. Correct what the message names, then run "
+                  "'papaia-ctl start'.", file=sys.stderr, flush=True)
+            return path
+        granted = []
+    doc = override(root, connect_env, granted=granted)
+    target = _render(doc) if doc is not None else None
+    try:
+        current = path.read_bytes() if path.is_file() else None
+    except OSError:
+        current = b""
+    if current == target:
+        return path if target is not None else None
+    if target is None:
+        change = rs.Change("file", OVERRIDE_REF, "override removed", "override.delete",
+                           effect="delete")  # fmt: skip
+    else:
+        change = rs.Change("file", OVERRIDE_REF, "override written", "override.write")
+    _replace_override(config_dir, path, target, change)
     return path if target is not None else None

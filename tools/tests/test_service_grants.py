@@ -1305,6 +1305,78 @@ def test_an_interrupt_between_the_names_and_the_grants_puts_both_back(
     assert _grants_recorded(asking) == [("svc-acme-sync", CONNECT, True)]
 
 
+def _registry_override(where: dict) -> str:
+    path = where["config"] / "overrides" / me_connect.OVERRIDE
+    return path.read_text() if path.exists() else ""
+
+
+def _break_plan(monkeypatch) -> None:
+    def broken(*_a, **_k):
+        raise rs.RealmSyncError("a declaration is refused")
+
+    monkeypatch.setattr(rs, "installation_plan", broken)
+
+
+def test_a_plan_that_cannot_be_built_does_not_empty_the_registry_override(
+    asking, capsys, monkeypatch
+):
+    """The override was written again without any client where the plan failed, and the
+    registry recreated from it refused every service that was let in."""
+    _ask(asking, CONNECT)
+    assert cli_addon.cmd_addon_install(_args(asking, accept_names=_hash(asking, capsys))) == 0
+    path = me_connect.generate_override(asking["config"], asking["repo"])
+    before = _registry_override(asking)
+    assert path is not None and "svc-acme-sync=acme" in before
+    with monkeypatch.context() as patched:
+        _break_plan(patched)
+        capsys.readouterr()
+        assert me_connect.generate_override(asking["config"], asking["repo"]) == path
+    assert _registry_override(asking) == before
+    assert "ERROR: the registry's service clients cannot be planned" in capsys.readouterr().err
+
+
+def test_a_revoke_takes_the_client_out_of_the_override_while_the_plan_fails(
+    asking, capsys, monkeypatch
+):
+    """With the override kept on a plan error, a revoked client would stay in it for as long
+    as the error lasts: the revoke takes it out itself, from the grants alone."""
+    _ask(asking, CONNECT)
+    assert cli_addon.cmd_addon_install(_args(asking, accept_names=_hash(asking, capsys))) == 0
+    me_connect.generate_override(asking["config"], asking["repo"])
+    assert "svc-acme-sync=acme" in _registry_override(asking)
+    with monkeypatch.context() as patched:
+        _break_plan(patched)
+        patched.setattr(pa, "acting_person", lambda: "host:anna")
+        capsys.readouterr()
+        namespace = argparse.Namespace(config_dir=str(asking["config"]),
+                                       repo_root=str(asking["repo"]), account="svc-acme-sync",
+                                       audience=CONNECT)
+        assert service_grants.cmd_revoke(namespace) == 0
+    assert "taken out of the registry's list of service clients" in capsys.readouterr().out
+    assert "svc-acme-sync" not in _registry_override(asking)
+    folder = asking["config"] / "overrides"
+    assert not [p for p in folder.iterdir() if p.name.endswith(".tmp")]  # written atomically
+    assert any("override.write" in json.dumps(row) for row in _audit(asking["config"]))
+    # The plan fails later still: the override is kept as it is, without the client.
+    with monkeypatch.context() as patched:
+        _break_plan(patched)
+        me_connect.generate_override(asking["config"], asking["repo"])
+    assert "svc-acme-sync" not in _registry_override(asking)
+
+
+def test_a_revoke_run_as_root_leaves_the_override_and_says_so(asking, capsys, monkeypatch):
+    _ask(asking, CONNECT)
+    assert cli_addon.cmd_addon_install(_args(asking, accept_names=_hash(asking, capsys))) == 0
+    me_connect.generate_override(asking["config"], asking["repo"])
+    before = _registry_override(asking)
+    monkeypatch.setattr(service_grants.os, "geteuid", lambda: 0)
+    capsys.readouterr()
+    service_grants._drop_registry_client(asking["config"], "svc-acme-sync")
+    assert "stays in the registry's list of service clients until the next" in \
+        capsys.readouterr().out
+    assert _registry_override(asking) == before
+
+
 # ── what is shown, and what a refusal leaves behind ─────────────────────────
 
 

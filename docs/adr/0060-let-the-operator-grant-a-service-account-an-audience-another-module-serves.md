@@ -172,7 +172,13 @@ revoked, inactive) produces none of them.
   of the grant limit the allow lists, not the registry. The override is written again by
   `start`. The registry reads the names of the add-ons at each start and does not start with
   a client they no longer list, so the add-on commands that remove names recreate a running
-  registry from the override (on one host), and otherwise say to run `start`.
+  registry from the override (on one host), and otherwise say to run `start`. An installation
+  that cannot be planned is not read as "nobody is granted": the override stays as it was and
+  the command says so as an error, since a registry recreated without its service clients
+  would refuse every service that was let in. So that a revoked client does not stay in the
+  override for as long as that lasts, `service-grant revoke` takes that account's client out
+  of the override itself, from the grants alone (not as root, where the next `start` of the
+  account that ran setup does it).
 
 A revocation, like any change of a grant, takes effect with the next `realm sync` (`start`
 runs it): the client loses the scope and the allow list the entry then. A token the account
