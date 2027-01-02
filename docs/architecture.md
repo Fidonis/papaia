@@ -897,7 +897,8 @@ add-on brings outside the platform register: roles, service accounts and audienc
 the allow lists, the pairing and chat commands, the platform catalog and the audit source
 certificates. An installed audience gets a bearer-only client without token exchange, and
 a service account of such an add-on gets roles of its own module and `prefs-read` and
-audiences of its own namespace only; the rest is left out and named in the output. It serves
+audiences of its own namespace, and foreign audiences only through a service grant
+(below); the rest is left out and named in the output. It serves
 no platform audience the register does not give it by name, neither in the realm nor as the
 source of an audit certificate.
 
@@ -1255,6 +1256,98 @@ scope Keycloak does not know (on a managed client, an unmanaged one or the sync 
 is skipped with a note, `realm sync` then ends with exit 1 ("incomplete") and `--check`
 keeps reporting it. No client secret is printed or written.
 
+### Service grants
+
+`$PAPAIA_CONFIG_DIR/security/service-grants.yaml` (`papaia.service-grants/1`) holds what the
+operator confirmed for service accounts: (account, audience, effects), each `confirmed` or
+`pending` or `revoked`, with `requested_by` and `confirmed_by` (ADR 0060). It lies beside `pairings.yaml`
+and follows its rules: the same lock, owner and mode checks, atomic replacement, handling as
+root for a second host account, and one `exchange_right_changed` audit row for every change
+and every refusal. No file grants nothing.
+
+```yaml
+format: papaia.service-grants/1
+grants:
+  - account: svc-acme-sync     # a registered service account
+    audience: papaia-connect   # served for services by another module or a core profile
+    effects: [r]               # letters of rwdx the audience's operations declare
+    state: confirmed           # or pending, or revoked
+    requested_by: host:anna    # a grant with w or d names both persons
+    confirmed_by: host:bert
+    served_by: papaia-connect  # the module that served the audience when it was confirmed
+```
+
+A grant is recorded only for an audience whose `exposes` entry lists `service` in `identity`
+(and is not a personal area), that exchanges no tokens, has no path of its own for accounts
+(`mcp-qdrant`, `papaia-people`, `papaia-audit`, and `mcp-paperless`, whose accounts
+`paperless-gate approve` admits), is not person-only and is not the control
+plane (`papaia-manager-api`), with effects the entry's operations declare. Today that is
+`papaia-connect` (`r`, `w`, `d`), `papaia-prefs` (`r`) and the audiences of installed add-ons
+that list `service`. The realm sync checks all of it again; a grant that fails, waits for its
+approval, is revoked, or whose account or audience is not installed or registered any more
+assigns nothing and is named in the output (`service grant ...: ...`). Such a row is inactive,
+never an error: the sync, `revoke` and the uninstall still run. A grant is also bound to the
+module that served the audience when it was confirmed (`served_by`): while another one serves
+it, the grant assigns nothing until `approve` decides again. The account of an installed
+add-on is released for no more than the effects its manifest declares now, also where the
+recorded grant holds more. One plan decides: a grant that is active there gives all four
+results below, any other none.
+
+What a confirmed grant changes, with the next `realm sync`:
+
+| Where | Change |
+|---|---|
+| The account's client | The optional scope of the audience (`aud-<audience>`), as for a declared audience. |
+| `security/addon-azp/<audience>/azp-allowlist.json` | The account with the effects of the grant. |
+| `azp` of the catalog entry | The account, rendered by the command that changed the grant (not as root; then the next `start` or `realm sync`). |
+| `CONNECT_SERVICE_CLIENTS` of the registry (audience `papaia-connect`) | `<account>=<service>`, the service being the module that owns the account (an add-on's name, or a platform owner without `papaia-`); `start` writes the override again. The registry has no effects to set: a read grant gives the account what the registry allows a client of that service, which includes stored credentials (sealed for the call) of the accounts persons and teams let that service use and of those held for the service account. The statement the operator confirms says so. |
+
+The list of `prefs` is `security/azp/azp-allowlist.json` (see "Mein Bereich"): the preference
+store releases a service account with `read` alone, whatever the grant holds.
+
+The registry reads the names of the add-ons at each of its starts and does not start with a
+service client they no longer list. `addon uninstall`, `upgrade` and `rollback` therefore
+recreate a running registry from the override they rendered (on one host, once a grant was
+ever recorded); where they cannot, and in a distributed installation, they say to run
+`papaia-ctl start` before it restarts.
+
+Where the request comes from:
+
+- A module's registered account is granted an add-on's audience by the operator command alone;
+  the module's manifest does not name it.
+- The service account of an installed add-on may name a foreign audience in `audiences`.
+  `addon install`, `upgrade` and `rollback` list it under "service grants asked for" (also in
+  `--json` as `service_grants`), do not refuse it when it can be granted, and record it when
+  the confirmation of the names is given in that run (`--accept-names`). The grant counts
+  only while the add-on's manifest still names the audience. Any other foreign audience is
+  still refused (exit 2). The names and the grants of a version are recorded together: where
+  a grant cannot be recorded, neither is, and the next run asks again.
+- `addon upgrade` and `rollback` remove the grants of accounts and to audiences the new
+  version no longer declares and name them; the automatic way back of a failed upgrade puts
+  them back. `addon uninstall` removes the grants of every account the add-on may declare
+  (those of the platform register too) and those to what it serves.
+
+Effects follow the operations: `read` gives `r`, `write` gives `w`, `delete` gives `d`,
+`check` gives `x`; an operation with the effect `send` cannot be released, so it is not
+grantable. A grant with `w` or `d` is confirmed by a second host account, or by the one that
+asked while `approvals.four_eyes` is off (ADR 0042, ADR 0047); a self-approval waits again
+while the setting is on.
+
+A revocation (row kept as `revoked`) takes effect with the next `realm sync` (`start` runs it);
+a token the account holds stays valid for up to the access-token lifetime (240 s). The
+catalog is not rendered again by a command run as root; `papaia-ctl start` makes everything
+effective now. A revoked grant is not brought back by an add-on's request at an upgrade or rollback, under
+the same or another account name (the revocation binds to the add-on and the audience), only by
+`service-grant approve`; an upgrade or rollback keeps the revoked rows. The uninstall removes
+the revoked rows of the add-on's own accounts; those of other accounts to what it served stay,
+so the refusal also holds when it is installed again. An audience served by the core is
+grantable only if it is on a short list in the code (`papaia-connect`, `papaia-prefs`).
+
+`papaia-ctl doctor` checks that every pairing of the installed suite is recorded. A grant has no
+list in the signed bill of materials to compare with, so `doctor` shows none;
+`papaia-ctl service-grant list` is the view of the grants, and `realm sync` names each one it
+does not assign.
+
 ### azp allow lists of the add-on servers
 
 Every server of a module checks each token with the platform kit's check chain (contract
@@ -1275,9 +1368,11 @@ $PAPAIA_CONFIG_DIR/security/addon-azp/<audience>/azp-allowlist.json
   sync assigned (the scope `aud-<audience>` is one of the client's optional scopes), with
   the pairing's effects (`r` read, `w` write, `d` delete, `x` check). A pairing that waits
   for approval, or whose two sides are not both installed, is not on it. No other client
-  is released, the chat client `librechat` included. The chain holder `papaia-data` is
+  is released on the strength of a pairing, the chat client `librechat` included. The chain holder `papaia-data` is
   released like any other client; a server that accepts it must configure its upstream
   origin (the kit refuses a list that releases the chain holder without one).
+- Besides the pairings, a list releases the service accounts the operator granted the audience (see "Service
+  grants"), while the sync assigns them the scope, with the effects of the grant.
 - The render (`setup`, `start`, `addon install`, `addon start`) creates the folder of
   every such audience (mode 0755) before the containers start and, while there is no list
   yet, writes an empty one (mode 0644): the server starts and refuses every token until
@@ -2042,6 +2137,9 @@ own needs none of this.
 | `papaia-ctl pairing confirm --approve-pairings=SHA256` | The confirmation step of `setup`: confirms the read pairings of the list with this digest and records its write pairings as waiting for approval; while `approvals.four_eyes` is `off` it approves them as the confirming account (ADR 0042, ADR 0047) and prints the `pairing approve` command of each one that waits. Exit 2 for another list; nothing is changed then |
 | `papaia-ctl pairing approve --client=NAME --audience=NAME [--effects=rwdx] [--roles=ROLE,...]` | Confirm a pairing; a write pairing (`w` or `d`) is confirmed only by a second host account, the first one records it as waiting. `--roles` names the realm roles of the person that reach the audience in an exchanged token ([ADR 0040](adr/0040-let-a-pairing-name-the-roles-of-an-exchanged-token.md)). The second account runs it with `sudo` in the owner's configuration directory (see "Pairing approval"). Fewer effects than recorded narrow the pairing. Exit 2 when refused (same person, effects the pairing does not hold, other roles, a forbidden role, a name the register does not allow, a file or folder root must not trust) |
 | `papaia-ctl pairing revoke --client=NAME --audience=NAME` | Remove a pairing; the next realm sync removes its scope |
+| `papaia-ctl service-grant list [--json]` | Read-only. The service grants in `security/service-grants.yaml` with their state (see "Service grants") |
+| `papaia-ctl service-grant approve --account=NAME --audience=NAME [--effects=rwdx] [--accept-grant=SHA256]` | Let a service account reach an audience another module serves for services. Shows the grant with its hash; without a terminal or the hash it stops with exit 4. A grant with `w` or `d` is confirmed by a second host account (or by the one that asked while `approvals.four_eyes` is off) |
+| `papaia-ctl service-grant revoke --account=NAME --audience=NAME` | Revoke a grant (its row stays as `revoked`); the next realm sync removes the scope and the entry on the allow list |
 | `papaia-ctl service-account list [--json]` | Read-only. The declared service accounts with module, owner, deputy, user id, audiences, roles, effects, last key rotation (due after 90 days) and last use (see "Declared service accounts") |
 | `papaia-ctl service-account rotate <id> [--grace=SECONDS]` | Replace an account's key pair; the old key is refused at the latest 60 s after the rotation began (checked against Keycloak, exit 1 otherwise). `--grace` (0 to 60, default 30) keeps the old key registered that long. Exit 2 for an account that is not declared |
 | `papaia-ctl status [--json] [--profiles=LIST] [--addons]` | Read-only. Match the services the Compose files declare for the active profiles against the containers Docker reports, per `de.fidonis.module` and per profile. A declared service without a container is `missing` ("not deployed"); an unreachable Docker daemon is reported as such, not as an outage. |

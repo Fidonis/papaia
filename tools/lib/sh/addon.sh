@@ -905,6 +905,46 @@ _core_rejoin_addon_networks() {
     fi
 }
 
+# The connection registry takes its service clients from the environment its container was
+# created with, and reads the names of the add-ons again at each of its starts: with a client
+# those no longer list it does not start (ADR 0060). So after a command that removed names
+# and rendered the override again, a running registry is recreated from it; `up` leaves it
+# alone where nothing changed. Without a service grant ever recorded there is nothing to
+# follow. Only the image that runs is recreated: a newer one of a release that is not started
+# yet (`upgrade` moves the add-ons first) needs the migration `start` runs.
+# $1 = 1 for --insecure-images. Never fatal.
+_core_follow_registry() {
+    local insecure="${1:-0}" mode
+    [ -f "$CONFIG_DIR/security/service-grants.yaml" ] || return 0
+    mode="$(_topology_mode)" || mode=""
+    if [ "$mode" = "single" ]; then
+        _core_compose_args 0
+        local -a core_args=(${CORE_COMPOSE_ARGS[@]+"${CORE_COMPOSE_ARGS[@]}"})
+        local container image
+        container="$(docker compose ${core_args[@]+"${core_args[@]}"} ps --status running \
+            --quiet connect 2>/dev/null)" || container=""
+        container="${container%%$'\n'*}"
+        [ -n "$container" ] || return 0
+        image="$(docker inspect --format '{{.Config.Image}}' "$container" 2>/dev/null)" || image=""
+        local list verified=0
+        list="$(mktemp)"
+        if ! docker compose ${core_args[@]+"${core_args[@]}"} config --images connect > "$list" \
+                || ! grep -qxF -- "$image" "$list"; then
+            verified=1
+        else
+            ( _verify_images start "$REPO_ROOT" "$list" 0 "$insecure" ) || verified=$?
+        fi
+        rm -f "$list"
+        if [ "$verified" -eq 0 ] \
+                && docker compose ${core_args[@]+"${core_args[@]}"} up -d --no-deps connect; then
+            return 0
+        fi
+    fi
+    warn "The connection registry may still run with the service clients from before: run"
+    warn "'papaia-ctl start' before it restarts, or it may refuse to start."
+    return 0
+}
+
 cmd_addon_start() {
     local config_dir="$DEFAULT_CONFIG_DIR" addon_name="" force=0 insecure_images=0
     while [ $# -gt 0 ]; do
@@ -1399,6 +1439,7 @@ cmd_addon_upgrade() {
     [ -f "$CONFIG_DIR/overrides/docker-compose.$addon_name.egress.override.yml" ] && egress_had=1
     py_cli addon-upgrade-apply ${target[@]+"${target[@]}"} \
         ${correlated[@]+"${correlated[@]}"} ${apply_extra[@]+"${apply_extra[@]}"} || exit $?
+    _core_follow_registry "$insecure_images"
 
     # The switch is done: the images shown above are accepted for this add-on, added to
     # what the version before was accepted with, so `addon rollback` passes its check. A
@@ -1616,6 +1657,7 @@ _addon_upgrade_failed() {
     error "The containers of $addon_name could not be recreated from the new version."
     if [ "$ADDON_RECREATE_STEP" = images ]; then
         if py_cli addon-rollback-apply --automatic ${back[@]+"${back[@]}"}; then
+            _core_follow_registry
             py_cli addon-upgrade-record ${record[@]+"${record[@]}"} --outcome=rolled-back || true
             error "No container of the new version was started; $addon_name was moved back to the"
             error "version its containers still run. Its data was not touched."
@@ -1781,6 +1823,7 @@ cmd_addon_rollback() {
     names=()
     [ -n "$accepted" ] && names=(--accept-names="$accepted")
     py_cli addon-rollback-apply ${target[@]+"${target[@]}"} ${names[@]+"${names[@]}"}
+    _core_follow_registry "$insecure_images"
 
     if [ "$restore_data" -eq 1 ]; then
         # Brings the add-on down, restores its volumes and starts it again from
@@ -2084,6 +2127,8 @@ cmd_addon_uninstall() {
     local -a uninstall_flags=(--name="$addon_name")
     [ "$purge_data" -eq 1 ] && uninstall_flags+=(--purge-data)
     py_cli addon-uninstall ${uninstall_flags[@]+"${uninstall_flags[@]}"}
+    # Before its names are dropped below: the registry must not keep a client of it.
+    _core_follow_registry
     # What was accepted for it outside the bill of materials goes with it (audited). The
     # add-on is gone by now, so a file that cannot be updated is reported, not a failure.
     if ! py_cli image-accept --addon="$addon_name" --forget; then

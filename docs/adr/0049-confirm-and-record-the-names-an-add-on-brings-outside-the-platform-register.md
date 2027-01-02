@@ -128,7 +128,8 @@ namespaces.
 
 Neither layer grants token exchange, chain-holder status, a platform role, a platform
 audience, realm-management roles or `trust: platform`. A service account of an add-on holds
-roles of its own module and `prefs-read` only and names audiences of its own namespace. An
+roles of its own module and `prefs-read` only and names audiences of its own namespace
+(and, since ADR 0060, foreign ones the operator granted it). An
 attached catalog other than the platform catalog may not bring an add-on named like a
 module of the platform register, a component of the compatibility matrix or an add-on that
 serves a platform audience. No add-on at all takes the name of a module of the core's

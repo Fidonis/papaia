@@ -540,7 +540,7 @@ def generate_overrides(config_dir: Path, repo_root: Path | None = None) -> list[
         config_dir, repo_root if repo_root is not None else Path.cwd()
     )
     # me-web as a person client of the connection registry while both profiles are on.
-    registry = me_connect.generate_override(config_dir)
+    registry = me_connect.generate_override(config_dir, repo_root)
     if registry is not None:
         written.append(registry)
     # The internal network of the profile rag, its peers and the ingester's way out

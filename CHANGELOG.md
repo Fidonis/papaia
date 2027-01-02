@@ -31,6 +31,22 @@ based on merged pull requests; this file mirrors the published releases.
 
 ### Added
 
+- **Service grants: the operator lets a service account reach an audience another module
+  serves** (ADR 0060). `papaia-ctl service-grant approve|revoke|list` confirms (account,
+  audience, effects) for an audience whose entry lists `service` in `identity`; the realm
+  sync assigns the scope, the allow list and the catalog's `azp` of the audience name the
+  account, and for `papaia-connect` the registry's service clients list it. A grant with `w`
+  or `d` needs a second host account while `approvals.four_eyes` is on. The service account
+  of an installed add-on may now ask for such an audience in its manifest: `addon install`,
+  `upgrade` and `rollback` show the request with the names and record it when they are
+  confirmed, where they refused every foreign audience before. The way back of a failed
+  upgrade takes back only the rows the upgrade wrote, as it wrote them, and an interrupted
+  step puts back the names and the grants. Where the installation cannot be planned, the connection registry's override
+  is kept and reported instead of being written without any client, and `service-grant
+  revoke` takes the revoked client out of it. An account of the platform register is released for no more than it
+  declares (a grant with none of those effects is inactive), and `service-grant list` shows
+  what the plan releases next to what is recorded. Without a grant nothing changes
+  (`docs/architecture.md`, "Service grants").
 - **Exact egress hosts set by the operator** (add-on contract generation 33). An add-on that
   declares a frame under `networks.egress.operator_hosts` (`*.example.org`) gets the exact hosts
   the operator lists for it in `security/egress-operator-hosts.yaml`, on port 443, for hosts
